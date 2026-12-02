@@ -27,75 +27,132 @@ function makeSampleRgba(w, h) {
       seed = (Math.imul(seed, 1664525) + 1013904223) | 0
       const n = (seed >>> 24) & 31
       const i = (y * w + x) * 4
-      buf[i] = Math.min(255, ((x * 255) / w) | 0 + n)
-      buf[i + 1] = Math.min(255, ((y * 255) / h) | 0 + n)
-      buf[i + 2] = Math.min(255, (((x + y) * 255) / (w + h)) | 0 + n)
+      buf[i] = Math.min(255, (((x * 255) / w) | 0) + n)
+      buf[i + 1] = Math.min(255, (((y * 255) / h) | 0) + n)
+      buf[i + 2] = Math.min(255, ((((x + y) * 255) / (w + h)) | 0) + n)
       buf[i + 3] = 255
     }
   }
   return buf
 }
 
-/** 100% identical algorithm to Rust `benchmark_pixel_pipeline` (pure JavaScript, no GPU shortcuts). */
+/** 100% identical algorithm to Rust `benchmark_pixel_pipeline` (pure JavaScript). */
 function jsPixelPipeline(rgba, sw, sh, dw, dh) {
-  const tmp = new Uint8Array(dw * dh * 4)
-  const sxScale = (sw - 1) / (dw - 1)
-  const syScale = (sh - 1) / (dh - 1)
+  const bufA = new Uint8Array(dw * dh * 4)
+  bufA.fill(255)
+  const xStep = Math.floor(((sw - 1) * 65536) / (dw - 1))
+  const yStep = Math.floor(((sh - 1) * 65536) / (dh - 1))
 
+  const xIdx = new Int32Array(dw)
+  const xFrac = new Int32Array(dw)
+  for (let x = 0; x < dw; x++) {
+    const fx = x * xStep
+    xIdx[x] = (fx >>> 16) * 4
+    xFrac[x] = (fx & 0xffff) >>> 8
+  }
+
+  const maxO = (sw - 1) * 4
   for (let y = 0; y < dh; y++) {
-    const fy = y * syScale
-    const y0 = fy | 0
+    const fy = y * yStep
+    const y0 = fy >>> 16
     const y1 = y0 + 1 < sh ? y0 + 1 : sh - 1
-    const wy = fy - y0
-    const iwy = 1 - wy
-    const row0 = y0 * sw * 4
-    const row1 = y1 * sw * 4
-    const drow = y * dw * 4
+    const wy = (fy & 0xffff) >>> 8
+    const iwy = 256 - wy
+    const r0 = y0 * sw * 4
+    const r1 = y1 * sw * 4
+    const dr = y * dw * 4
     for (let x = 0; x < dw; x++) {
-      const fx = x * sxScale
-      const x0 = fx | 0
-      const x1 = x0 + 1 < sw ? x0 + 1 : sw - 1
-      const wx = fx - x0
-      const iwx = 1 - wx
-
-      const i00 = row0 + x0 * 4
-      const i10 = row0 + x1 * 4
-      const i01 = row1 + x0 * 4
-      const i11 = row1 + x1 * 4
+      const o0 = xIdx[x]
+      const o1 = o0 + 4 < maxO ? o0 + 4 : maxO
+      const wx = xFrac[x]
+      const iwx = 256 - wx
       const w00 = iwx * iwy
       const w10 = wx * iwy
       const w01 = iwx * wy
       const w11 = wx * wy
-      const di = drow + x * 4
-
-      tmp[di] = (rgba[i00] * w00 + rgba[i10] * w10 + rgba[i01] * w01 + rgba[i11] * w11) | 0
-      tmp[di + 1] = (rgba[i00 + 1] * w00 + rgba[i10 + 1] * w10 + rgba[i01 + 1] * w01 + rgba[i11 + 1] * w11) | 0
-      tmp[di + 2] = (rgba[i00 + 2] * w00 + rgba[i10 + 2] * w10 + rgba[i01 + 2] * w01 + rgba[i11 + 2] * w11) | 0
-      tmp[di + 3] = 255
-    }
-  }
-
-  const out = new Uint8Array(dw * dh * 4)
-  out.fill(255)
-  const tint = [15, 118, 110]
-  for (let y = 1; y < dh - 1; y++) {
-    const up = (y - 1) * dw * 4
-    const mid = y * dw * 4
-    const dn = (y + 1) * dw * 4
-    for (let x = 1; x < dw - 1; x++) {
-      const xi = x * 4
-      const i = mid + xi
-      const onBand = (x + y) % 48 < 8
+      const di = dr + x * 4
       for (let c = 0; c < 3; c++) {
-        let v = tmp[i + c] * 5 - (tmp[up + xi + c] + tmp[dn + xi + c] + tmp[i - 4 + c] + tmp[i + 4 + c])
-        if (v < 0) v = 0
-        else if (v > 255) v = 255
-        if (onBand) v = ((v * 70 + tint[c] * 30) / 100) | 0
-        out[i + c] = v
+        bufA[di + c] =
+          (rgba[r0 + o0 + c] * w00 +
+            rgba[r0 + o1 + c] * w10 +
+            rgba[r1 + o0 + c] * w01 +
+            rgba[r1 + o1 + c] * w11) >>>
+          16
       }
     }
   }
-  return out
+
+  const stride = dw * 4
+  const blur = new Uint8Array(bufA)
+  const tmp = new Uint8Array(dw * dh * 4)
+  tmp.fill(255)
+
+  for (let pass = 0; pass < 3; pass++) {
+    for (let y = 0; y < dh; y++) {
+      const row = y * stride
+      tmp.set(blur.subarray(row, row + 8), row)
+      tmp.set(blur.subarray(row + (dw - 2) * 4, row + stride), row + (dw - 2) * 4)
+      for (let x = 2; x < dw - 2; x++) {
+        const o = row + x * 4
+        for (let c = 0; c < 3; c++) {
+          tmp[o + c] =
+            (blur[o - 8 + c] + blur[o - 4 + c] * 4 + blur[o + c] * 6 + blur[o + 4 + c] * 4 + blur[o + 8 + c]) >>> 4
+        }
+      }
+    }
+    blur.set(tmp.subarray(0, stride * 2), 0)
+    blur.set(tmp.subarray((dh - 2) * stride), (dh - 2) * stride)
+    for (let y = 2; y < dh - 2; y++) {
+      const rm2 = (y - 2) * stride
+      const rm1 = (y - 1) * stride
+      const r0 = y * stride
+      const rp1 = (y + 1) * stride
+      const rp2 = (y + 2) * stride
+      for (let i = 0; i < stride; i++) {
+        blur[r0 + i] = (tmp[rm2 + i] + tmp[rm1 + i] * 4 + tmp[r0 + i] * 6 + tmp[rp1 + i] * 4 + tmp[rp2 + i]) >>> 4
+      }
+    }
+  }
+
+  const hueHist = new Uint32Array(36)
+  const tint = [15, 118, 110]
+  for (let y = 0; y < dh; y++) {
+    const row = y * stride
+    for (let x = 0; x < dw; x++) {
+      const i = row + x * 4
+      const onBand = (x + y) % 48 < 8
+      let r = (bufA[i] * 3 - blur[i]) >> 1
+      let g = (bufA[i + 1] * 3 - blur[i + 1]) >> 1
+      let b = (bufA[i + 2] * 3 - blur[i + 2]) >> 1
+      r = r < 0 ? 0 : r > 255 ? 255 : r
+      g = g < 0 ? 0 : g > 255 ? 255 : g
+      b = b < 0 ? 0 : b > 255 ? 255 : b
+      if (onBand) {
+        r = ((r * 70 + tint[0] * 30) / 100) | 0
+        g = ((g * 70 + tint[1] * 30) / 100) | 0
+        b = ((b * 70 + tint[2] * 30) / 100) | 0
+      }
+      bufA[i] = r
+      bufA[i + 1] = g
+      bufA[i + 2] = b
+
+      const maxC = r > g ? (r > b ? r : b) : g > b ? g : b
+      const minC = r < g ? (r < b ? r : b) : g < b ? g : b
+      const delta = maxC - minC
+      if (delta > 0) {
+        let h =
+          maxC === r
+            ? ((60 * (g - b)) / delta) | 0
+            : maxC === g
+              ? 120 + (((60 * (b - r)) / delta) | 0)
+              : 240 + (((60 * (r - g)) / delta) | 0)
+        if (h < 0) h += 360
+        const bin = (h / 10) | 0
+        hueHist[bin < 36 ? bin : 35]++
+      }
+    }
+  }
+  return bufA
 }
 
 async function run() {
@@ -104,7 +161,6 @@ async function run() {
     const sample = makeSampleRgba(SRC_W, SRC_H)
     const n = iterations.value
 
-    // Warm up JIT & WASM once
     await wasm.benchmarkPixels(sample.slice().buffer, SRC_W, SRC_H, DST_W, DST_H)
     jsPixelPipeline(sample, SRC_W, SRC_H, DST_W, DST_H)
 
@@ -123,7 +179,7 @@ async function run() {
 
     const res = {
       id: uid(),
-      operation: 'pixel_pipeline',
+      operation: 'pixel_pipeline_5pass',
       image_pixels: SRC_W * SRC_H,
       iterations: n,
       rust_wasm_ms: +(rust / n).toFixed(1),
@@ -151,9 +207,9 @@ const bar = (v) => Math.min(100, (v / Math.max(last.value.rust_wasm_ms, last.val
         <button class="btn-ghost" @click="ui.benchmarkOpen = false">Tutup</button>
       </div>
       <p class="text-xs leading-relaxed text-stone-500 dark:text-stone-400">
-        Perbandingan <b>apples-to-apples</b> memakai algoritma pemrosesan piksel yang 100% identik (resize bilinear
-        <code>1600×1200 → 1000×750</code> + filter ketajaman 3×3 + alpha watermark) antara <b>Rust WebAssembly</b>
-        (Web Worker, <code>-O3</code>) melawan <b>Pure JavaScript</b>.
+        Perbandingan <b>apples-to-apples</b> memakai pipeline 5-pass identik (resize bilinear
+        <code>1600×1200 → 1000×750</code> + 3× Gaussian blur 5-tap + unsharp mask + histogram RGB→HSV + watermark blend)
+        antara <b>Rust WebAssembly</b> (Web Worker, <code>-O3</code>) melawan <b>Pure JavaScript</b>.
       </p>
       <div class="flex items-center gap-2">
         <label class="text-sm font-medium">Pengulangan</label>

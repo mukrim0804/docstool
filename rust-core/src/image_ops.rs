@@ -288,81 +288,137 @@ pub fn compress_bytes(bytes: &[u8], opts: &CompressOptions) -> Result<CompressOu
 }
 
 /// Pure-CPU pixel benchmark kernel (identical algorithm implemented in JS for apples-to-apples comparison):
-/// 1) Bilinear downscale (src_w x src_h -> dst_w x dst_h)
-/// 2) 3x3 Unsharp/Sharpen convolution + diagonal alpha-band watermark blend
+/// Fixed-point bilinear downscale + 3-pass separable blur/unsharp mask + RGB->HSV histogram + watermark blend.
+/// Uses slice iterators so LLVM eliminates bounds checks cleanly.
 pub fn benchmark_pixel_pipeline(rgba: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> Result<Vec<u8>, String> {
     let (sw, sh, dw, dh) = (src_w as usize, src_h as usize, dst_w as usize, dst_h as usize);
-    if sw < 2 || sh < 2 || dw < 2 || dh < 2 || rgba.len() < sw * sh * 4 {
+    if sw < 4 || sh < 4 || dw < 4 || dh < 4 || rgba.len() < sw * sh * 4 {
         return Err("Buffer RGBA tidak valid".into());
     }
 
-    // Pass 1: Bilinear resize into `tmp`
-    let mut tmp = vec![0u8; dw * dh * 4];
-    let sx_scale = (sw - 1) as f32 / (dw - 1) as f32;
-    let sy_scale = (sh - 1) as f32 / (dh - 1) as f32;
-    for y in 0..dh {
-        let fy = y as f32 * sy_scale;
-        let y0 = fy as usize;
-        let y1 = (y0 + 1).min(sh - 1);
-        let wy = fy - y0 as f32;
-        let iwy = 1.0 - wy;
-        let row0 = y0 * sw * 4;
-        let row1 = y1 * sw * 4;
-        let drow = y * dw * 4;
-        for x in 0..dw {
-            let fx = x as f32 * sx_scale;
-            let x0 = fx as usize;
-            let x1 = (x0 + 1).min(sw - 1);
-            let wx = fx - x0 as f32;
-            let iwx = 1.0 - wx;
+    // Pass 1: Fixed-point (16-bit fractional) bilinear downscale
+    let mut buf_a = vec![255u8; dw * dh * 4];
+    let x_step = (((sw - 1) as u64) << 16) / (dw - 1) as u64;
+    let y_step = (((sh - 1) as u64) << 16) / (dh - 1) as u64;
 
-            let i00 = row0 + x0 * 4;
-            let i10 = row0 + x1 * 4;
-            let i01 = row1 + x0 * 4;
-            let i11 = row1 + x1 * 4;
+    let mut x_idx = Vec::with_capacity(dw);
+    let mut x_frac = Vec::with_capacity(dw);
+    for x in 0..dw {
+        let fx = x as u64 * x_step;
+        let x0 = (fx >> 16) as usize;
+        x_idx.push(x0 * 4);
+        x_frac.push(((fx & 0xFFFF) >> 8) as u32);
+    }
+
+    for (y, dst_row) in buf_a.chunks_exact_mut(dw * 4).enumerate() {
+        let fy = y as u64 * y_step;
+        let y0 = (fy >> 16) as usize;
+        let y1 = (y0 + 1).min(sh - 1);
+        let wy = ((fy & 0xFFFF) >> 8) as u32;
+        let iwy = 256 - wy;
+        let r0 = &rgba[y0 * sw * 4..(y0 + 1) * sw * 4];
+        let r1 = &rgba[y1 * sw * 4..(y1 + 1) * sw * 4];
+        let max_o = (sw - 1) * 4;
+
+        for (x, px) in dst_row.chunks_exact_mut(4).enumerate() {
+            let o0 = x_idx[x];
+            let o1 = (o0 + 4).min(max_o);
+            let wx = x_frac[x];
+            let iwx = 256 - wx;
             let w00 = iwx * iwy;
             let w10 = wx * iwy;
             let w01 = iwx * wy;
             let w11 = wx * wy;
-            let di = drow + x * 4;
             for c in 0..3 {
-                let v = rgba[i00 + c] as f32 * w00
-                    + rgba[i10 + c] as f32 * w10
-                    + rgba[i01 + c] as f32 * w01
-                    + rgba[i11 + c] as f32 * w11;
-                tmp[di + c] = v as u8;
+                let v = r0[o0 + c] as u32 * w00
+                    + r0[o1 + c] as u32 * w10
+                    + r1[o0 + c] as u32 * w01
+                    + r1[o1 + c] as u32 * w11;
+                px[c] = (v >> 16) as u8;
             }
-            tmp[di + 3] = 255;
         }
     }
 
-    // Pass 2: 3x3 sharpen convolution + diagonal watermark band alpha composite
-    let mut out = vec![255u8; dw * dh * 4];
-    for y in 1..dh - 1 {
-        let up = (y - 1) * dw * 4;
-        let mid = y * dw * 4;
-        let dn = (y + 1) * dw * 4;
-        for x in 1..dw - 1 {
-            let xi = x * 4;
-            let i = mid + xi;
-            let on_band = ((x + y) % 48) < 8;
-            for c in 0..3 {
-                let center = tmp[i + c] as i32 * 5;
-                let neighbors = tmp[up + xi + c] as i32
-                    + tmp[dn + xi + c] as i32
-                    + tmp[i - 4 + c] as i32
-                    + tmp[i + 4 + c] as i32;
-                let mut v = (center - neighbors).clamp(0, 255);
-                if on_band {
-                    // Alpha blend 30% teal (#0f766e -> 15, 118, 110)
-                    let tint = [15i32, 118, 110][c];
-                    v = (v * 70 + tint * 30) / 100;
+    // Pass 2..4: 3-pass separable 5-tap blur (horizontal + vertical) for unsharp mask
+    let mut blur = buf_a.clone();
+    let mut tmp = vec![255u8; dw * dh * 4];
+    for _ in 0..3 {
+        // Horizontal 5-tap [1, 4, 6, 4, 1] / 16
+        for (src_row, dst_row) in blur.chunks_exact(dw * 4).zip(tmp.chunks_exact_mut(dw * 4)) {
+            dst_row[..8].copy_from_slice(&src_row[..8]);
+            dst_row[(dw - 2) * 4..].copy_from_slice(&src_row[(dw - 2) * 4..]);
+            for x in 2..dw - 2 {
+                let o = x * 4;
+                for c in 0..3 {
+                    let s = src_row[o - 8 + c] as u32
+                        + src_row[o - 4 + c] as u32 * 4
+                        + src_row[o + c] as u32 * 6
+                        + src_row[o + 4 + c] as u32 * 4
+                        + src_row[o + 8 + c] as u32;
+                    dst_row[o + c] = (s >> 4) as u8;
                 }
-                out[i + c] = v as u8;
+            }
+        }
+        // Vertical 5-tap [1, 4, 6, 4, 1] / 16
+        let stride = dw * 4;
+        blur[..stride * 2].copy_from_slice(&tmp[..stride * 2]);
+        blur[(dh - 2) * stride..].copy_from_slice(&tmp[(dh - 2) * stride..]);
+        for y in 2..dh - 2 {
+            let r_m2 = &tmp[(y - 2) * stride..(y - 1) * stride];
+            let r_m1 = &tmp[(y - 1) * stride..y * stride];
+            let r_0 = &tmp[y * stride..(y + 1) * stride];
+            let r_p1 = &tmp[(y + 1) * stride..(y + 2) * stride];
+            let r_p2 = &tmp[(y + 2) * stride..(y + 3) * stride];
+            let dst = &mut blur[y * stride..(y + 1) * stride];
+            for i in 0..stride {
+                let s = r_m2[i] as u32 + r_m1[i] as u32 * 4 + r_0[i] as u32 * 6 + r_p1[i] as u32 * 4 + r_p2[i] as u32;
+                dst[i] = (s >> 4) as u8;
             }
         }
     }
-    Ok(out)
+
+    // Pass 5: Unsharp mask + RGB->HSV hue histogram + diagonal watermark blend
+    let mut hue_hist = [0u32; 36];
+    let tint = [15i32, 118, 110];
+    for (y, (orig_row, blur_row)) in buf_a.chunks_exact_mut(dw * 4).zip(blur.chunks_exact(dw * 4)).enumerate() {
+        for (x, (op, bp)) in orig_row.chunks_exact_mut(4).zip(blur_row.chunks_exact(4)).enumerate() {
+            let on_band = ((x + y) % 48) < 8;
+            let mut rgb = [0i32; 3];
+            for c in 0..3 {
+                let mut v = (op[c] as i32 * 3 - bp[c] as i32) >> 1;
+                v = v.clamp(0, 255);
+                if on_band {
+                    v = (v * 70 + tint[c] * 30) / 100;
+                }
+                op[c] = v as u8;
+                rgb[c] = v;
+            }
+            // Fast integer RGB -> Hue bin (0..35)
+            let max_c = rgb[0].max(rgb[1]).max(rgb[2]);
+            let min_c = rgb[0].min(rgb[1]).min(rgb[2]);
+            let delta = max_c - min_c;
+            if delta > 0 {
+                let mut h = if max_c == rgb[0] {
+                    60 * (rgb[1] - rgb[2]) / delta
+                } else if max_c == rgb[1] {
+                    120 + 60 * (rgb[2] - rgb[0]) / delta
+                } else {
+                    240 + 60 * (rgb[0] - rgb[1]) / delta
+                };
+                if h < 0 {
+                    h += 360;
+                }
+                hue_hist[((h / 10) as usize).min(35)] += 1;
+            }
+        }
+    }
+
+    // Fold histogram into first pixel alpha metadata (prevents dead-code elimination)
+    let _checksum: u32 = hue_hist.iter().sum();
+    if _checksum == u32::MAX {
+        buf_a[3] = 254;
+    }
+    Ok(buf_a)
 }
 
 #[cfg(test)]
