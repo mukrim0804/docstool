@@ -1,7 +1,7 @@
 {
   "name": "LocalDoc",
   "short_name": "LocalDoc",
-  "description": "Kecilkan foto, beri watermark KTP, ubah foto & Word ke PDF, dan kelola PDF 100% lokal di perangkat Anda.",
+  "description": "Kecilkan foto, beri watermark dokumen, ubah foto & Word ke PDF, dan kelola PDF 100% lokal di perangkat Anda.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

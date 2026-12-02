@@ -14,7 +14,7 @@ const ui = useUi()
 const staged = useStaged()
 const tabs = [
   { id: 'compress', label: 'Kompres Foto', sub: 'Kecilkan ukuran', comp: CompressTab },
-  { id: 'watermark', label: 'Watermark KTP', sub: 'Lindungi dokumen', comp: WatermarkTab },
+  { id: 'watermark', label: 'Watermark', sub: 'Tandai dokumen', comp: WatermarkTab },
   { id: 'pdf', label: 'Foto → PDF', sub: 'Susun berkas A4', comp: ImageToPdfTab },
   { id: 'manage', label: 'Kelola PDF', sub: 'Gabung & pisah', comp: ManagePdfTab },
   { id: 'convert', label: 'PDF ↔ Word', sub: 'Ubah format', comp: ConvertDocTab },
@@ -51,7 +51,7 @@ onBeforeUnmount(() => {
         <img :src="iconUrl" class="h-10 w-10 rounded-xl shadow-xs" alt="Logo LocalDoc" />
         <div>
           <h1 class="text-lg font-bold tracking-tight text-stone-900 dark:text-stone-100">LocalDoc</h1>
-          <p class="hidden text-xs text-stone-500 sm:block dark:text-stone-400">Urus foto, KTP &amp; PDF langsung di perangkat Anda</p>
+          <p class="hidden text-xs text-stone-500 sm:block dark:text-stone-400">Olah foto, dokumen &amp; PDF langsung di perangkat Anda</p>
         </div>
       </div>
 
@@ -86,7 +86,7 @@ onBeforeUnmount(() => {
         <div>
           <p class="font-semibold text-teal-900 dark:text-teal-200">Privasi 100% Lokal (Zero-Upload)</p>
           <p class="mt-1 text-xs leading-relaxed text-stone-600 dark:text-stone-300">
-            Foto KTP, CV, dan berkas PDF Anda diproses langsung di memori browser menggunakan <b>Rust WebAssembly</b>. Tidak ada 1 byte pun yang dikirim ke server.
+            Foto, dokumen pribadi, CV, dan berkas PDF Anda diproses langsung di memori browser menggunakan <b>Rust WebAssembly</b>. Tidak ada 1 byte pun yang dikirim ke server.
           </p>
         </div>
         <button class="btn-ghost min-h-0! px-2! py-1! text-xs!" @click="shieldOpen = false">Tutup</button>

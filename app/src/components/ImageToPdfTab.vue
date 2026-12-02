@@ -118,7 +118,7 @@ async function rotateAll() {
     <section class="card space-y-4">
       <div>
         <h2 class="text-base font-bold text-stone-900 dark:text-stone-100">Susun Foto Jadi 1 PDF</h2>
-        <p class="mt-0.5 text-xs text-stone-500 dark:text-stone-400">Gabungkan foto ijazah, KTP, atau catatan menjadi berkas PDF rapi.</p>
+        <p class="mt-0.5 text-xs text-stone-500 dark:text-stone-400">Gabungkan foto ijazah, sertifikat, atau catatan menjadi berkas PDF rapi.</p>
       </div>
       <div>
         <label class="label">Ukuran kertas</label>
@@ -153,8 +153,8 @@ async function rotateAll() {
 
     <section class="space-y-3.5">
       <DropZone
-        label="Pilih foto berkas (ijazah, KTP, transkrip…)"
-        hint="Bisa juga dikirim langsung dari tab Kompres Foto atau Watermark KTP"
+        label="Pilih foto berkas (ijazah, sertifikat, transkrip…)"
+        hint="Bisa juga dikirim langsung dari tab Kompres Foto atau Watermark"
         :show-steps="!pages.length"
         :steps="['1. Pilih foto', '2. Urutkan / putar', '3. Buat & unduh PDF']"
         @files="onFiles"

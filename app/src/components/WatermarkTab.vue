@@ -17,7 +17,7 @@ const prog = useProgress()
 const limits = getDeviceLimits()
 
 const SYSTEM_PRESETS = [
-  { id: 'sys-ktp', name: 'KTP Lamaran Kerja', text: 'KHUSUS VERIFIKASI LAMARAN KERJA', append_date: true, pattern: 'diagonal_repeat', angle: -30, opacity: 38, font_size: 26, color: '#dc2626', spacing: 52 },
+  { id: 'sys-doc', name: 'Verifikasi Lamaran', text: 'KHUSUS VERIFIKASI LAMARAN KERJA', append_date: true, pattern: 'diagonal_repeat', angle: -30, opacity: 38, font_size: 26, color: '#dc2626', spacing: 52 },
   { id: 'sys-bank', name: 'Verifikasi Bank/Fintech', text: 'HANYA UNTUK VERIFIKASI BANK', append_date: true, pattern: 'bottom', angle: 0, opacity: 45, font_size: 24, color: '#dc2626', spacing: 50 },
   { id: 'sys-copy', name: 'Hak Cipta Produk', text: 'HAK CIPTA TOKO ANDA', append_date: false, pattern: 'center', angle: -20, opacity: 30, font_size: 42, color: '#ffffff', spacing: 60 },
 ]
@@ -197,8 +197,8 @@ const doneItems = computed(() => items.value.filter((i) => i.status === 'done'))
   <div class="grid gap-5 lg:grid-cols-[350px_1fr]">
     <section class="card space-y-4">
       <div>
-        <h2 class="text-base font-bold text-stone-900 dark:text-stone-100">Lindungi Foto KTP &amp; Dokumen</h2>
-        <p class="mt-0.5 text-xs text-stone-500 dark:text-stone-400">Beri tanda air aman tanpa pernah mengunggah foto KTP Anda.</p>
+        <h2 class="text-base font-bold text-stone-900 dark:text-stone-100">Lindungi Foto &amp; Dokumen</h2>
+        <p class="mt-0.5 text-xs text-stone-500 dark:text-stone-400">Beri tanda air aman pada foto atau berkas penting tanpa pernah diunggah.</p>
       </div>
 
       <div>
@@ -224,9 +224,9 @@ const doneItems = computed(() => items.value.filter((i) => i.status === 'done'))
       <div>
         <label class="label">Posisi tanda air</label>
         <div class="flex flex-wrap gap-1.5">
-          <button v-for="[v, l] in [['diagonal_repeat', 'Diagonal penuh'], ['top', 'Atas (aman NIK)'], ['bottom', 'Bawah (aman NIK)'], ['center', 'Tengah'], ['corner', 'Sudut']]" :key="v" class="chip" :class="f.pattern === v ? 'chip-on' : 'chip-off'" @click="f.pattern = v">{{ l }}</button>
+          <button v-for="[v, l] in [['diagonal_repeat', 'Diagonal penuh'], ['top', 'Bagian atas'], ['bottom', 'Bagian bawah'], ['center', 'Tengah'], ['corner', 'Sudut']]" :key="v" class="chip" :class="f.pattern === v ? 'chip-on' : 'chip-off'" @click="f.pattern = v">{{ l }}</button>
         </div>
-        <p class="mt-1.5 text-[11px] text-stone-500 dark:text-stone-400">Tip: pastikan nomor NIK tetap terbaca agar dokumen tidak ditolak saat verifikasi.</p>
+        <p class="mt-1.5 text-[11px] text-stone-500 dark:text-stone-400">Tip: pilih posisi yang tidak menutupi teks penting agar dokumen tetap mudah terbaca.</p>
       </div>
 
       <label class="flex items-center gap-2 text-xs font-medium text-stone-700 dark:text-stone-300">
@@ -266,10 +266,10 @@ const doneItems = computed(() => items.value.filter((i) => i.status === 'done'))
 
     <section class="space-y-3.5">
       <DropZone
-        :label="`Pilih foto KTP / dokumen (maks ${limits.maxFiles} foto, ${limits.maxMb} MB/foto)`"
+        :label="`Pilih foto atau dokumen (maks ${limits.maxFiles} foto, ${limits.maxMb} MB/foto)`"
         hint="100% diproses di perangkat Anda — tidak pernah keluar ke internet"
         :show-steps="!items.length"
-        :steps="['1. Pilih foto KTP', '2. Cek pratinjau langsung', '3. Unduh atau kirim ke PDF']"
+        :steps="['1. Pilih foto / berkas', '2. Cek pratinjau langsung', '3. Unduh atau kirim ke PDF']"
         @files="onFiles"
       />
 

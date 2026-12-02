@@ -1,6 +1,6 @@
 # LocalDoc — Rust → WebAssembly Document Suite
 
-Utilitas harian untuk mengolah foto, memberi watermark KTP/dokumen, membuat PDF A4 dari foto, mengelola PDF (Merge/Split/Rotate/Reorder), serta konversi **PDF → Gambar (JPG/PNG)** dan **PDF ↔ Word (`.docx`)** — **100% lokal di browser**, *Zero-Upload Privacy*, siap jalan offline via PWA.
+Utilitas harian untuk mengolah foto, memberi watermark dokumen, membuat PDF A4 dari foto, mengelola PDF (Merge/Split/Rotate/Reorder), serta konversi **PDF → Gambar (JPG/PNG)** dan **PDF ↔ Word (`.docx`)** — **100% lokal di browser**, *Zero-Upload Privacy*, siap jalan offline via PWA.
 
 Target deploy: `https://docs.mukrim.my.id` (static hosting cPanel, tanpa PHP/MySQL).
 
