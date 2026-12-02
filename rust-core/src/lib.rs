@@ -146,3 +146,11 @@ pub fn docx_to_pdf(bytes: &[u8], options: JsValue) -> Result<Uint8Array, JsError
         .map(|b| Uint8Array::from(b.as_slice()))
         .map_err(err)
 }
+
+/// Apples-to-apples pixel processing benchmark kernel (bilinear resize + 3x3 sharpen + watermark blend).
+#[wasm_bindgen(js_name = benchmarkPixelPipeline)]
+pub fn benchmark_pixel_pipeline(rgba: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> Result<Uint8Array, JsError> {
+    image_ops::benchmark_pixel_pipeline(rgba, src_w, src_h, dst_w, dst_h)
+        .map(|b| Uint8Array::from(b.as_slice()))
+        .map_err(err)
+}

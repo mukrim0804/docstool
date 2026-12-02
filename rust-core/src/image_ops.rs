@@ -175,13 +175,13 @@ pub fn limit_dimension(img: DynamicImage, max_dim: u32) -> DynamicImage {
     if w.max(h) <= max_dim {
         return img;
     }
-    img.resize(max_dim, max_dim, FilterType::CatmullRom)
+    img.resize(max_dim, max_dim, FilterType::Triangle)
 }
 
 fn scale_by(img: &DynamicImage, factor: f32) -> DynamicImage {
     let w = ((img.width() as f32 * factor).round() as u32).max(16);
     let h = ((img.height() as f32 * factor).round() as u32).max(16);
-    img.resize_exact(w, h, FilterType::CatmullRom)
+    img.resize_exact(w, h, FilterType::Triangle)
 }
 
 /// Compress an already-decoded image according to `opts`.
@@ -285,6 +285,84 @@ fn compress_to_target(
 pub fn compress_bytes(bytes: &[u8], opts: &CompressOptions) -> Result<CompressOutput, String> {
     let img = decode(bytes)?;
     compress_dynamic(img, bytes.len(), opts)
+}
+
+/// Pure-CPU pixel benchmark kernel (identical algorithm implemented in JS for apples-to-apples comparison):
+/// 1) Bilinear downscale (src_w x src_h -> dst_w x dst_h)
+/// 2) 3x3 Unsharp/Sharpen convolution + diagonal alpha-band watermark blend
+pub fn benchmark_pixel_pipeline(rgba: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> Result<Vec<u8>, String> {
+    let (sw, sh, dw, dh) = (src_w as usize, src_h as usize, dst_w as usize, dst_h as usize);
+    if sw < 2 || sh < 2 || dw < 2 || dh < 2 || rgba.len() < sw * sh * 4 {
+        return Err("Buffer RGBA tidak valid".into());
+    }
+
+    // Pass 1: Bilinear resize into `tmp`
+    let mut tmp = vec![0u8; dw * dh * 4];
+    let sx_scale = (sw - 1) as f32 / (dw - 1) as f32;
+    let sy_scale = (sh - 1) as f32 / (dh - 1) as f32;
+    for y in 0..dh {
+        let fy = y as f32 * sy_scale;
+        let y0 = fy as usize;
+        let y1 = (y0 + 1).min(sh - 1);
+        let wy = fy - y0 as f32;
+        let iwy = 1.0 - wy;
+        let row0 = y0 * sw * 4;
+        let row1 = y1 * sw * 4;
+        let drow = y * dw * 4;
+        for x in 0..dw {
+            let fx = x as f32 * sx_scale;
+            let x0 = fx as usize;
+            let x1 = (x0 + 1).min(sw - 1);
+            let wx = fx - x0 as f32;
+            let iwx = 1.0 - wx;
+
+            let i00 = row0 + x0 * 4;
+            let i10 = row0 + x1 * 4;
+            let i01 = row1 + x0 * 4;
+            let i11 = row1 + x1 * 4;
+            let w00 = iwx * iwy;
+            let w10 = wx * iwy;
+            let w01 = iwx * wy;
+            let w11 = wx * wy;
+            let di = drow + x * 4;
+            for c in 0..3 {
+                let v = rgba[i00 + c] as f32 * w00
+                    + rgba[i10 + c] as f32 * w10
+                    + rgba[i01 + c] as f32 * w01
+                    + rgba[i11 + c] as f32 * w11;
+                tmp[di + c] = v as u8;
+            }
+            tmp[di + 3] = 255;
+        }
+    }
+
+    // Pass 2: 3x3 sharpen convolution + diagonal watermark band alpha composite
+    let mut out = vec![255u8; dw * dh * 4];
+    for y in 1..dh - 1 {
+        let up = (y - 1) * dw * 4;
+        let mid = y * dw * 4;
+        let dn = (y + 1) * dw * 4;
+        for x in 1..dw - 1 {
+            let xi = x * 4;
+            let i = mid + xi;
+            let on_band = ((x + y) % 48) < 8;
+            for c in 0..3 {
+                let center = tmp[i + c] as i32 * 5;
+                let neighbors = tmp[up + xi + c] as i32
+                    + tmp[dn + xi + c] as i32
+                    + tmp[i - 4 + c] as i32
+                    + tmp[i + 4 + c] as i32;
+                let mut v = (center - neighbors).clamp(0, 255);
+                if on_band {
+                    // Alpha blend 30% teal (#0f766e -> 15, 118, 110)
+                    let tint = [15i32, 118, 110][c];
+                    v = (v * 70 + tint * 30) / 100;
+                }
+                out[i + c] = v as u8;
+            }
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

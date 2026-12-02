@@ -169,4 +169,6 @@ export const wasm = {
   transformPdf: (buffer, plan) => call('transformPdf', { buffer: copy(buffer), plan }),
   buildDocx: (doc, images = []) => call('buildDocx', { doc, images }, images),
   docxToPdf: (buffer, opts) => call('docxToPdf', { buffer: copy(buffer), opts }),
+  benchmarkPixels: (buffer, srcW, srcH, dstW, dstH) =>
+    call('benchmarkPixels', { buffer, srcW, srcH, dstW, dstH }, [buffer]),
 }

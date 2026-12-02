@@ -10,6 +10,7 @@ import init, {
   transformPdf,
   buildDocx,
   docxToPdf,
+  benchmarkPixelPipeline,
 } from '../wasm/localdoc_core.js'
 
 function pack(r) {
@@ -39,6 +40,9 @@ const ops = {
   transformPdf: ({ buffer, plan }) => ({ bytes: transformPdf(new Uint8Array(buffer), JSON.stringify(plan)) }),
   buildDocx: ({ doc, images }) => ({ bytes: buildDocx(JSON.stringify(doc), (images || []).map((b) => new Uint8Array(b))) }),
   docxToPdf: ({ buffer, opts }) => ({ bytes: docxToPdf(new Uint8Array(buffer), opts) }),
+  benchmarkPixels: ({ buffer, srcW, srcH, dstW, dstH }) => ({
+    bytes: benchmarkPixelPipeline(new Uint8Array(buffer), srcW, srcH, dstW, dstH),
+  }),
 }
 
 self.onmessage = async (e) => {

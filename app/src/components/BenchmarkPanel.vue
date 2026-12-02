@@ -2,7 +2,6 @@
 import { ref, onMounted } from 'vue'
 import { wasm } from '../lib/wasmClient'
 import { db, uid } from '../lib/db'
-import { canvasToBlob, loadDrawable, makeCanvas } from '../lib/files'
 import { useUi } from '../stores/app'
 
 const ui = useUi()
@@ -11,71 +10,127 @@ const iterations = ref(5)
 const last = ref(null)
 const history = ref([])
 
+const SRC_W = 1600
+const SRC_H = 1200
+const DST_W = 1000
+const DST_H = 750
+
 onMounted(async () => {
   history.value = (await db.all('benchmark_runs')).sort((a, b) => b.created_at - a.created_at).slice(0, 5)
 })
 
-async function makeSample(w = 2000, h = 1500) {
-  const c = makeCanvas(w, h)
-  const ctx = c.getContext('2d')
-  const g = ctx.createLinearGradient(0, 0, w, h)
-  g.addColorStop(0, '#0f766e')
-  g.addColorStop(0.5, '#14b8a6')
-  g.addColorStop(1, '#f59e0b')
-  ctx.fillStyle = g
-  ctx.fillRect(0, 0, w, h)
-  for (let i = 0; i < 400; i++) {
-    ctx.fillStyle = `hsla(${(i * 37) % 360},65%,50%,0.45)`
-    ctx.beginPath()
-    ctx.arc(Math.random() * w, Math.random() * h, 20 + Math.random() * 120, 0, 7)
-    ctx.fill()
+function makeSampleRgba(w, h) {
+  const buf = new Uint8Array(w * h * 4)
+  let seed = 1337
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) | 0
+      const n = (seed >>> 24) & 31
+      const i = (y * w + x) * 4
+      buf[i] = Math.min(255, ((x * 255) / w) | 0 + n)
+      buf[i + 1] = Math.min(255, ((y * 255) / h) | 0 + n)
+      buf[i + 2] = Math.min(255, (((x + y) * 255) / (w + h)) | 0 + n)
+      buf[i + 3] = 255
+    }
   }
-  return canvasToBlob(c, 'image/jpeg', 0.95)
+  return buf
 }
 
-async function jsCompress(blob, maxDim, q) {
-  const d = await loadDrawable(blob)
-  try {
-    const s = Math.min(1, maxDim / Math.max(d.width, d.height))
-    const c = makeCanvas(Math.round(d.width * s), Math.round(d.height * s))
-    c.getContext('2d').drawImage(d.source, 0, 0, c.width, c.height)
-    return await canvasToBlob(c, 'image/jpeg', q)
-  } finally {
-    d.close()
+/** 100% identical algorithm to Rust `benchmark_pixel_pipeline` (pure JavaScript, no GPU shortcuts). */
+function jsPixelPipeline(rgba, sw, sh, dw, dh) {
+  const tmp = new Uint8Array(dw * dh * 4)
+  const sxScale = (sw - 1) / (dw - 1)
+  const syScale = (sh - 1) / (dh - 1)
+
+  for (let y = 0; y < dh; y++) {
+    const fy = y * syScale
+    const y0 = fy | 0
+    const y1 = y0 + 1 < sh ? y0 + 1 : sh - 1
+    const wy = fy - y0
+    const iwy = 1 - wy
+    const row0 = y0 * sw * 4
+    const row1 = y1 * sw * 4
+    const drow = y * dw * 4
+    for (let x = 0; x < dw; x++) {
+      const fx = x * sxScale
+      const x0 = fx | 0
+      const x1 = x0 + 1 < sw ? x0 + 1 : sw - 1
+      const wx = fx - x0
+      const iwx = 1 - wx
+
+      const i00 = row0 + x0 * 4
+      const i10 = row0 + x1 * 4
+      const i01 = row1 + x0 * 4
+      const i11 = row1 + x1 * 4
+      const w00 = iwx * iwy
+      const w10 = wx * iwy
+      const w01 = iwx * wy
+      const w11 = wx * wy
+      const di = drow + x * 4
+
+      tmp[di] = (rgba[i00] * w00 + rgba[i10] * w10 + rgba[i01] * w01 + rgba[i11] * w11) | 0
+      tmp[di + 1] = (rgba[i00 + 1] * w00 + rgba[i10 + 1] * w10 + rgba[i01 + 1] * w01 + rgba[i11 + 1] * w11) | 0
+      tmp[di + 2] = (rgba[i00 + 2] * w00 + rgba[i10 + 2] * w10 + rgba[i01 + 2] * w01 + rgba[i11 + 2] * w11) | 0
+      tmp[di + 3] = 255
+    }
   }
+
+  const out = new Uint8Array(dw * dh * 4)
+  out.fill(255)
+  const tint = [15, 118, 110]
+  for (let y = 1; y < dh - 1; y++) {
+    const up = (y - 1) * dw * 4
+    const mid = y * dw * 4
+    const dn = (y + 1) * dw * 4
+    for (let x = 1; x < dw - 1; x++) {
+      const xi = x * 4
+      const i = mid + xi
+      const onBand = (x + y) % 48 < 8
+      for (let c = 0; c < 3; c++) {
+        let v = tmp[i + c] * 5 - (tmp[up + xi + c] + tmp[dn + xi + c] + tmp[i - 4 + c] + tmp[i + 4 + c])
+        if (v < 0) v = 0
+        else if (v > 255) v = 255
+        if (onBand) v = ((v * 70 + tint[c] * 30) / 100) | 0
+        out[i + c] = v
+      }
+    }
+  }
+  return out
 }
 
 async function run() {
   running.value = true
   try {
-    const sample = await makeSample()
+    const sample = makeSampleRgba(SRC_W, SRC_H)
     const n = iterations.value
-    await wasm.compress(await sample.arrayBuffer(), { format: 'jpeg', quality: 80, max_dim: 1280 })
-    await jsCompress(sample, 1280, 0.8)
+
+    // Warm up JIT & WASM once
+    await wasm.benchmarkPixels(sample.slice().buffer, SRC_W, SRC_H, DST_W, DST_H)
+    jsPixelPipeline(sample, SRC_W, SRC_H, DST_W, DST_H)
 
     let rust = 0
     for (let i = 0; i < n; i++) {
-      const buf = await sample.arrayBuffer()
-      const t = performance.now()
-      await wasm.compress(buf, { format: 'jpeg', quality: 80, max_dim: 1280 })
-      rust += performance.now() - t
+      const r = await wasm.benchmarkPixels(sample.slice().buffer, SRC_W, SRC_H, DST_W, DST_H)
+      rust += r.ms
     }
+
     let js = 0
     for (let i = 0; i < n; i++) {
       const t = performance.now()
-      await jsCompress(sample, 1280, 0.8)
+      jsPixelPipeline(sample, SRC_W, SRC_H, DST_W, DST_H)
       js += performance.now() - t
     }
+
     const res = {
       id: uid(),
-      operation: 'compress_resize',
-      image_pixels: 2000 * 1500,
+      operation: 'pixel_pipeline',
+      image_pixels: SRC_W * SRC_H,
       iterations: n,
       rust_wasm_ms: +(rust / n).toFixed(1),
       pure_js_ms: +(js / n).toFixed(1),
       created_at: Date.now(),
     }
-    res.speedup_ratio = +(res.pure_js_ms / res.rust_wasm_ms).toFixed(2)
+    res.speedup_ratio = +(res.pure_js_ms / Math.max(0.1, res.rust_wasm_ms)).toFixed(2)
     last.value = res
     await db.put('benchmark_runs', res)
     history.value = [res, ...history.value].slice(0, 5)
@@ -85,7 +140,7 @@ async function run() {
     running.value = false
   }
 }
-const bar = (v) => Math.min(100, (v / Math.max(last.value.rust_wasm_ms, last.value.pure_js_ms)) * 100) + '%'
+const bar = (v) => Math.min(100, (v / Math.max(last.value.rust_wasm_ms, last.value.pure_js_ms, 0.1)) * 100) + '%'
 </script>
 
 <template>
@@ -96,7 +151,9 @@ const bar = (v) => Math.min(100, (v / Math.max(last.value.rust_wasm_ms, last.val
         <button class="btn-ghost" @click="ui.benchmarkOpen = false">Tutup</button>
       </div>
       <p class="text-xs leading-relaxed text-stone-500 dark:text-stone-400">
-        Bandingkan kecepatan mesin <b>Rust WebAssembly</b> (berjalan di Web Worker) melawan Canvas API bawaan browser saat mengecilkan gambar 2000×1500 → 1280 px (JPEG Q80). Semuanya diuji lokal di perangkat Anda.
+        Perbandingan <b>apples-to-apples</b> memakai algoritma pemrosesan piksel yang 100% identik (resize bilinear
+        <code>1600×1200 → 1000×750</code> + filter ketajaman 3×3 + alpha watermark) antara <b>Rust WebAssembly</b>
+        (Web Worker, <code>-O3</code>) melawan <b>Pure JavaScript</b>.
       </p>
       <div class="flex items-center gap-2">
         <label class="text-sm font-medium">Pengulangan</label>
@@ -105,15 +162,15 @@ const bar = (v) => Math.min(100, (v / Math.max(last.value.rust_wasm_ms, last.val
       </div>
       <div v-if="last" class="card space-y-3">
         <div>
-          <div class="mb-1 flex justify-between text-xs"><span>Rust WebAssembly</span><b>{{ last.rust_wasm_ms }} ms</b></div>
-          <div class="h-3 rounded-full bg-stone-200 dark:bg-stone-800"><div class="h-3 rounded-full bg-teal-600" :style="{ width: bar(last.rust_wasm_ms) }" /></div>
+          <div class="mb-1 flex justify-between text-xs"><span>Rust WebAssembly (-O3)</span><b>{{ last.rust_wasm_ms }} ms</b></div>
+          <div class="h-3 rounded-full bg-stone-200 dark:bg-stone-800"><div class="h-3 rounded-full bg-teal-600 transition-all" :style="{ width: bar(last.rust_wasm_ms) }" /></div>
         </div>
         <div>
-          <div class="mb-1 flex justify-between text-xs"><span>Canvas Browser (JS)</span><b>{{ last.pure_js_ms }} ms</b></div>
-          <div class="h-3 rounded-full bg-stone-200 dark:bg-stone-800"><div class="h-3 rounded-full bg-amber-500" :style="{ width: bar(last.pure_js_ms) }" /></div>
+          <div class="mb-1 flex justify-between text-xs"><span>Pure JavaScript</span><b>{{ last.pure_js_ms }} ms</b></div>
+          <div class="h-3 rounded-full bg-stone-200 dark:bg-stone-800"><div class="h-3 rounded-full bg-amber-500 transition-all" :style="{ width: bar(last.pure_js_ms) }" /></div>
         </div>
         <p class="text-center text-sm">
-          Rust {{ last.speedup_ratio >= 1 ? 'lebih cepat' : 'lebih lambat' }}
+          Rust WASM {{ last.speedup_ratio >= 1 ? 'lebih cepat' : 'lebih lambat' }}
           <b>{{ last.speedup_ratio >= 1 ? last.speedup_ratio + '×' : (1 / last.speedup_ratio).toFixed(2) + '×' }}</b> pada perangkat ini
         </p>
       </div>
