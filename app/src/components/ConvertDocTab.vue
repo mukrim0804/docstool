@@ -142,7 +142,26 @@ async function downloadAllImgsZip() {
 // ======================= 2. PDF -> WORD (.DOCX) PRESISI LAYOUT =======================
 const wordPdf = ref(null)
 const includeScanImages = ref(true)
+const includeFigures = ref(true)
 const wordResult = ref(null)
+const figurePreviewUrls = []
+
+function clearFigureUrls() {
+  while (figurePreviewUrls.length) URL.revokeObjectURL(figurePreviewUrls.pop())
+}
+
+/** Check if a cropped canvas region actually has non-white visual content (avoids empty whitespace boxes). */
+function hasVisualContent(ctx, w, h) {
+  const data = ctx.getImageData(0, 0, w, h).data
+  let nonWhite = 0
+  const step = Math.max(4, Math.floor((w * h) / 4000) * 4)
+  let sampled = 0
+  for (let i = 0; i < data.length; i += step) {
+    sampled++
+    if (data[i] < 245 || data[i + 1] < 245 || data[i + 2] < 245) nonWhite++
+  }
+  return sampled > 0 && nonWhite / sampled >= 0.008
+}
 
 async function onWordPdf(list) {
   const f = list.find(isPdf)
@@ -151,6 +170,7 @@ async function onWordPdf(list) {
   try {
     const meta = (await wasm.inspectPdf(buffer)).meta
     if (meta.is_encrypted) return ui.toast('PDF dilindungi kata sandi — buka proteksinya dulu', 'error')
+    clearFigureUrls()
     wordPdf.value = { name: f.name, size: f.size, buffer, count: meta.page_count }
     wordResult.value = null
   } catch (e) {
@@ -160,31 +180,104 @@ async function onWordPdf(list) {
 
 async function convertPdfToWord() {
   if (!wordPdf.value) return
+  clearFigureUrls()
   busy.value = true
   wordResult.value = null
   const t0 = performance.now()
-  prog.start('Membaca tata letak halaman PDF…')
+  prog.start('Membaca tata letak, tabel & gambar halaman PDF…')
 
   try {
     const { doc, OPS } = await openPdfJs(wordPdf.value.buffer)
     const count = doc.numPages
-    const pagesOut = []
-    const scanBuffers = []
+    const pagesForWasm = []
+    const previewPages = []
+    const imageBuffers = []
     let textPages = 0
     let scanPages = 0
+    let tableCount = 0
+    let figureCount = 0
 
     for (let n = 1; n <= count; n++) {
-      prog.set(5 + ((n - 0.5) / count) * 75, `Membaca layout halaman ${n}/${count}…`)
+      prog.set(5 + ((n - 0.5) / count) * 75, `Menganalisis halaman ${n}/${count}…`)
       const page = await doc.getPage(n)
       const layout = await extractPageLayout(page, OPS)
 
       if (layout.charCount >= 12) {
         textPages++
-        const { charCount: _, ...clean } = layout
-        pagesOut.push(clean)
+        let blocks = [...layout.blocks]
+        tableCount += blocks.filter((b) => b.kind === 'table').length
+
+        // Crop embedded figures / vector charts (e.g. above "Gambar X.") at exact vertical positions
+        if (includeFigures.value && layout.figureBoxes?.length) {
+          const scale = 2.0
+          const vp = page.getViewport({ scale })
+          const fullCanvas = document.createElement('canvas')
+          fullCanvas.width = Math.ceil(vp.width)
+          fullCanvas.height = Math.ceil(vp.height)
+          const fctx = fullCanvas.getContext('2d')
+          fctx.fillStyle = '#ffffff'
+          fctx.fillRect(0, 0, fullCanvas.width, fullCanvas.height)
+          await page.render({ canvasContext: fctx, viewport: vp }).promise
+
+          const figBlocks = []
+          for (const box of layout.figureBoxes) {
+            const sx = Math.max(0, Math.floor(box.x1 * scale))
+            const sy = Math.max(0, Math.floor((layout.height_pt - box.y2) * scale))
+            const sw = Math.min(fullCanvas.width - sx, Math.ceil(box.width * scale))
+            const sh = Math.min(fullCanvas.height - sy, Math.ceil(box.height * scale))
+            if (sw < 30 || sh < 24) continue
+            const crop = document.createElement('canvas')
+            crop.width = sw
+            crop.height = sh
+            const cctx = crop.getContext('2d')
+            cctx.drawImage(fullCanvas, sx, sy, sw, sh, 0, 0, sw, sh)
+            if (!hasVisualContent(cctx, sw, sh)) continue
+
+            const blob = await canvasToBlob(crop, 'image/jpeg', 0.9)
+            const idx = imageBuffers.length
+            imageBuffers.push(await blob.arrayBuffer())
+            const previewUrl = URL.createObjectURL(blob)
+            figurePreviewUrls.push(previewUrl)
+            figureCount++
+            figBlocks.push({
+              kind: 'image',
+              image_index: idx,
+              width_pt: +box.width.toFixed(1),
+              height_pt: +box.height.toFixed(1),
+              align: 'center',
+              _yTop: box.y2,
+              _yBot: box.y1,
+              _previewUrl: previewUrl,
+            })
+          }
+
+          if (figBlocks.length) {
+            blocks = [...blocks, ...figBlocks].sort((a, b) => (b._yTop ?? 0) - (a._yTop ?? 0))
+          }
+        }
+
+        const wasmBlocks = blocks.map(({ _yTop, _yBot, _previewUrl, ...clean }) => clean)
+        pagesForWasm.push({
+          width_pt: layout.width_pt,
+          height_pt: layout.height_pt,
+          margin_left_pt: layout.margin_left_pt,
+          margin_right_pt: layout.margin_right_pt,
+          margin_top_pt: layout.margin_top_pt,
+          margin_bottom_pt: layout.margin_bottom_pt,
+          blocks: wasmBlocks,
+        })
+        previewPages.push({ blocks })
       } else {
         scanPages++
-        const { charCount: _, ...clean } = layout
+        const base = {
+          width_pt: layout.width_pt,
+          height_pt: layout.height_pt,
+          margin_left_pt: layout.margin_left_pt,
+          margin_right_pt: layout.margin_right_pt,
+          margin_top_pt: layout.margin_top_pt,
+          margin_bottom_pt: layout.margin_bottom_pt,
+          blocks: [],
+        }
         if (includeScanImages.value) {
           const vp = page.getViewport({ scale: 1.6 })
           const c = document.createElement('canvas')
@@ -195,28 +288,30 @@ async function convertPdfToWord() {
           ctx.fillRect(0, 0, c.width, c.height)
           await page.render({ canvasContext: ctx, viewport: vp }).promise
           const blob = await canvasToBlob(c, 'image/jpeg', 0.85)
-          const idx = scanBuffers.length
-          scanBuffers.push(await blob.arrayBuffer())
-          pagesOut.push({ ...clean, image_index: idx, image_width: c.width, image_height: c.height })
+          const idx = imageBuffers.length
+          imageBuffers.push(await blob.arrayBuffer())
+          pagesForWasm.push({ ...base, image_index: idx, image_width: c.width, image_height: c.height })
+          previewPages.push({ blocks: [], isScan: true })
         } else {
-          pagesOut.push(clean)
+          pagesForWasm.push(base)
+          previewPages.push({ blocks: [] })
         }
       }
       page.cleanup()
-      prog.set(5 + (n / count) * 75, `Layout halaman ${n}/${count} selesai`)
+      prog.set(5 + (n / count) * 75, `Halaman ${n}/${count} selesai dianalisis`)
     }
     doc.destroy()
 
-    prog.phase(82, 96, 'Menyusun dokumen Word (.docx)…')
-    const r = await wasm.buildDocx({ pages: pagesOut }, scanBuffers)
+    prog.phase(82, 96, 'Menyusun dokumen Word (.docx) + tabel asli…')
+    const r = await wasm.buildDocx({ pages: pagesForWasm }, imageBuffers)
     const blob = new Blob([r.bytes], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' })
     const outName = `${baseName(wordPdf.value.name)}.docx`
     download(blob, outName)
 
     const total = Math.round(performance.now() - t0)
-    wordResult.value = { pages: count, textPages, scanPages, size: blob.size, ms: total, blob, outName, previewPages: pagesOut }
+    wordResult.value = { pages: count, textPages, scanPages, tableCount, figureCount, size: blob.size, ms: total, blob, outName, previewPages }
     prog.finish('Dokumen Word (.docx) siap!')
-    ui.toast(`PDF → Word selesai (${count} hlm, ${fmtBytes(blob.size)}) dalam ${total} ms`, 'success')
+    ui.toast(`PDF → Word selesai (${count} hlm, ${tableCount} tabel, ${fmtBytes(blob.size)}) dalam ${total} ms`, 'success')
     logJob(
       { module_type: 'pdf_to_word', file_count: 1, total_input_bytes: wordPdf.value.size, total_output_bytes: blob.size, saved_percent: 0, duration_ms: total },
       [{ file_extension: 'docx', input_bytes: wordPdf.value.size, output_bytes: blob.size, page_count: count, exif_stripped: true, duration_ms: total }],
@@ -323,7 +418,10 @@ function printWordLayoutPdf() {
   }, 150)
 }
 
-onBeforeUnmount(clearRendered)
+onBeforeUnmount(() => {
+  clearRendered()
+  clearFigureUrls()
+})
 </script>
 
 <template>
@@ -406,8 +504,12 @@ onBeforeUnmount(clearRendered)
           <p class="mt-0.5 text-xs text-stone-500 dark:text-stone-400">Mempertahankan tata letak, perataan, garis pemisah, dan gaya huruf.</p>
         </div>
         <p class="soft-note">
-          Cocok untuk CV, surat, makalah, dan laporan. Perataan tengah, <b>tebal</b>, <i>miring</i>, garis bawah seksi, tab tanggal rata kanan, dan indentasi ikut terbawa.
+          Cocok untuk CV, jurnal, makalah, dan laporan. Mempertahankan <b>tabel Word asli</b>, gambar/grafik di dalam halaman, perataan, garis pemisah, tab tanggal rata kanan, bold/italic, dan indentasi.
         </p>
+        <label class="flex items-start gap-2 text-xs text-stone-600 dark:text-stone-300">
+          <input v-model="includeFigures" type="checkbox" class="mt-0.5 accent-teal-700" />
+          <span>Ekstrak gambar &amp; grafik yang ada di halaman PDF</span>
+        </label>
         <label class="flex items-start gap-2 text-xs text-stone-600 dark:text-stone-300">
           <input v-model="includeScanImages" type="checkbox" class="mt-0.5 accent-teal-700" />
           <span>Sisipkan gambar halaman otomatis bila halaman berupa scan foto</span>
@@ -420,7 +522,7 @@ onBeforeUnmount(clearRendered)
         </button>
         <div v-if="wordResult" class="rounded-xl bg-stone-100 p-3 text-xs text-stone-700 dark:bg-stone-800 dark:text-stone-200">
           <p class="font-semibold">Selesai ({{ fmtBytes(wordResult.size) }} · {{ wordResult.ms }} ms)</p>
-          <p>{{ wordResult.textPages }} halaman teks dapat diedit<span v-if="wordResult.scanPages">, {{ wordResult.scanPages }} halaman scan</span>.</p>
+          <p>{{ wordResult.textPages }} hlm teks<span v-if="wordResult.tableCount"> · {{ wordResult.tableCount }} tabel</span><span v-if="wordResult.figureCount"> · {{ wordResult.figureCount }} gambar</span><span v-if="wordResult.scanPages"> · {{ wordResult.scanPages }} hlm scan</span>.</p>
         </div>
       </div>
 
@@ -446,28 +548,51 @@ onBeforeUnmount(clearRendered)
               :key="pi"
               class="mx-auto max-w-170 rounded-xl border border-stone-200 bg-white px-8 py-7 text-stone-900 shadow-xs"
             >
-              <template v-for="(p, idx) in pg.paragraphs" :key="idx">
+              <template v-for="(blk, idx) in pg.blocks" :key="idx">
+                <!-- Real Table Preview -->
+                <div v-if="blk.kind === 'table'" class="my-3 overflow-x-auto">
+                  <table class="mx-auto border-collapse text-xs" :class="blk.align === 'center' ? 'mx-auto' : 'w-full'">
+                    <tbody>
+                      <tr v-for="(row, ri) in blk.rows" :key="ri" :class="ri === 0 ? 'bg-slate-100 font-bold' : ''">
+                        <td
+                          v-for="(cell, ci) in row"
+                          :key="ci"
+                          class="border border-slate-300 px-3 py-1.5"
+                          :style="{ textAlign: cell.align || 'left' }"
+                        >
+                          {{ cell.text }}
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+                <!-- Inline Figure Preview -->
+                <div v-else-if="blk.kind === 'image' && blk._previewUrl" class="my-3 flex justify-center">
+                  <img :src="blk._previewUrl" class="max-h-72 rounded border border-stone-200" alt="Gambar PDF" />
+                </div>
+                <!-- Paragraph Preview -->
                 <div
+                  v-else-if="blk.kind === 'paragraph'"
                   :style="{
-                    textAlign: p.align === 'both' ? 'justify' : p.align,
-                    paddingLeft: p.indent_left_pt ? p.indent_left_pt + 'px' : undefined,
-                    marginTop: p.space_before_pt ? p.space_before_pt + 'px' : undefined,
-                    marginBottom: (p.space_after_pt || 3) + 'px',
-                    borderBottom: p.bottom_border ? `1.5px solid #${p.border_color || '1E293B'}` : undefined,
-                    paddingBottom: p.bottom_border ? '4px' : undefined,
+                    textAlign: blk.align === 'both' ? 'justify' : blk.align,
+                    paddingLeft: blk.indent_left_pt ? blk.indent_left_pt + 'px' : undefined,
+                    marginTop: blk.space_before_pt ? blk.space_before_pt + 'px' : undefined,
+                    marginBottom: (blk.space_after_pt || 3) + 'px',
+                    borderBottom: blk.bottom_border ? `1.5px solid #${blk.border_color || '1E293B'}` : undefined,
+                    paddingBottom: blk.bottom_border ? '4px' : undefined,
                   }"
                 >
-                  <div v-if="splitPreviewRuns(p).split" class="flex items-baseline justify-between gap-4">
+                  <div v-if="splitPreviewRuns(blk).split" class="flex items-baseline justify-between gap-4">
                     <span>
                       <span
-                        v-for="(r, ri) in splitPreviewRuns(p).left"
+                        v-for="(r, ri) in splitPreviewRuns(blk).left"
                         :key="ri"
                         :style="{ fontWeight: r.bold ? 700 : 400, fontStyle: r.italic ? 'italic' : 'normal', fontSize: Math.max(10, (r.size_pt || 10.5) * 1.15) + 'px' }"
                       >{{ r.text }}</span>
                     </span>
                     <span class="shrink-0">
                       <span
-                        v-for="(r, ri) in splitPreviewRuns(p).right"
+                        v-for="(r, ri) in splitPreviewRuns(blk).right"
                         :key="ri"
                         :style="{ fontWeight: r.bold ? 700 : 400, fontStyle: r.italic ? 'italic' : 'normal', fontSize: Math.max(10, (r.size_pt || 10.5) * 1.15) + 'px' }"
                       >{{ r.text }}</span>
@@ -475,14 +600,14 @@ onBeforeUnmount(clearRendered)
                   </div>
                   <template v-else>
                     <span
-                      v-for="(r, ri) in splitPreviewRuns(p).runs"
+                      v-for="(r, ri) in splitPreviewRuns(blk).runs"
                       :key="ri"
                       :style="{ fontWeight: r.bold ? 700 : 400, fontStyle: r.italic ? 'italic' : 'normal', fontSize: Math.max(10, (r.size_pt || 10.5) * 1.15) + 'px' }"
                     >{{ r.tab_before ? '    ' : '' }}{{ r.text }}</span>
                   </template>
                 </div>
               </template>
-              <p v-if="!pg.paragraphs.length && pg.image_index !== undefined" class="py-8 text-center text-xs text-stone-400">
+              <p v-if="!pg.blocks?.length && pg.isScan" class="py-8 text-center text-xs text-stone-400">
                 [Halaman {{ pi + 1 }}: gambar halaman scan disisipkan ke .docx]
               </p>
             </div>

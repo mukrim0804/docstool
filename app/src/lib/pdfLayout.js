@@ -1,9 +1,13 @@
 /**
- * High-fidelity PDF page layout extractor for PDF -> Word (.docx).
- * Extracts exact page size/margins, per-run font family/size/bold/italic,
- * horizontal divider rules from PDF drawing operators, alignment (center/right/left),
- * right-aligned tab stops (left + right columns on one line), left indentation,
- * and accurate paragraph breaks.
+ * High-fidelity PDF layout extractor for PDF -> Word (.docx).
+ * Preserves:
+ *  - Exact page size & margins
+ *  - Native Word tables (<w:tbl>) via vertical/horizontal PDF lines + column X-band clustering
+ *    (handles both full-grid tables and borderless/academic horizontal-rule tables)
+ *  - Per-run font family, size, bold, italic
+ *  - Alignment (center/right/left), left indentation, right-aligned tab stops (CV dates)
+ *  - Horizontal divider borders (<w:pBdr>)
+ *  - Embedded images & vector chart figure regions (e.g. above "Gambar X." captions)
  */
 
 function mulMat(m1, m2) {
@@ -29,25 +33,61 @@ function rgbToHex(r, g, b) {
   return `${c(r)}${c(g)}${c(b)}`.toUpperCase()
 }
 
-/** Extract horizontal divider lines (rules) from pdf.js operator list. */
-function extractHorizontalRules(opList, OPS, pageW) {
-  const rules = []
+/** Extract horizontal lines, vertical lines, and embedded image bboxes from pdf.js operator list. */
+function extractGraphics(opList, OPS, pageW, pageH) {
+  const hLines = []
+  const vLines = []
+  const imageBoxes = []
   let ctm = [1, 0, 0, 1, 0, 0]
   const stack = []
   let strokeColor = '1E293B'
   let fillColor = '1E293B'
-  const minRuleW = pageW * 0.25
 
-  const pushRule = (x1, y1, x2, y2, color) => {
+  const pushH = (x1, y1, x2, y2, color) => {
     const dx = Math.abs(x2 - x1)
     const dy = Math.abs(y2 - y1)
-    if (dx >= minRuleW && dy <= 3.0) {
+    if (dx >= 35 && dy <= 3.5) {
       const y = (y1 + y2) / 2
       const lx = Math.min(x1, x2)
       const rx = Math.max(x1, x2)
-      if (!rules.some((r) => Math.abs(r.y - y) < 2.2 && Math.abs(r.x1 - lx) < 10)) {
-        rules.push({ y, x1: lx, x2: rx, color })
+      if (!hLines.some((r) => Math.abs(r.y - y) < 2.2 && Math.abs(r.x1 - lx) < 8 && Math.abs(r.x2 - rx) < 8)) {
+        hLines.push({ y, x1: lx, x2: rx, color })
       }
+    }
+  }
+
+  const pushV = (x1, y1, x2, y2) => {
+    const dx = Math.abs(x2 - x1)
+    const dy = Math.abs(y2 - y1)
+    if (dy >= 10 && dx <= 3.5) {
+      const x = (x1 + x2) / 2
+      const by = Math.min(y1, y2)
+      const ty = Math.max(y1, y2)
+      if (!vLines.some((r) => Math.abs(r.x - x) < 2.2 && Math.abs(r.y1 - by) < 6 && Math.abs(r.y2 - ty) < 6)) {
+        vLines.push({ x, y1: by, y2: ty })
+      }
+    }
+  }
+
+  const pushRect = (x, y, w, h, color) => {
+    const p1 = applyMat(ctm, x, y)
+    const p2 = applyMat(ctm, x + w, y + h)
+    const lx = Math.min(p1[0], p2[0])
+    const rx = Math.max(p1[0], p2[0])
+    const by = Math.min(p1[1], p2[1])
+    const ty = Math.max(p1[1], p2[1])
+    const bw = rx - lx
+    const bh = ty - by
+    if (bw >= 35 && bh <= 4.5) {
+      pushH(lx, (by + ty) / 2, rx, (by + ty) / 2, color)
+    } else if (bh >= 10 && bw <= 4.5) {
+      pushV((lx + rx) / 2, by, (lx + rx) / 2, ty)
+    } else if (bw >= 24 && bh >= 10 && bh <= pageH * 0.45) {
+      // Cell box: register all 4 edges
+      pushH(lx, by, rx, by, color)
+      pushH(lx, ty, rx, ty, color)
+      pushV(lx, by, lx, ty)
+      pushV(rx, by, rx, ty)
     }
   }
 
@@ -73,6 +113,27 @@ function extractHorizontalRules(opList, OPS, pageW) {
       strokeColor = rgbToHex(a[0], a[0], a[0])
     } else if (fn === OPS.setFillGray && a?.length >= 1) {
       fillColor = rgbToHex(a[0], a[0], a[0])
+    } else if (fn === OPS.paintImageXObject || fn === OPS.paintInlineImageXObject || fn === OPS.paintJpegXObject) {
+      // Images in PDF occupy unit square [0..1] x [0..1] in current CTM
+      const corners = [
+        applyMat(ctm, 0, 0),
+        applyMat(ctm, 1, 0),
+        applyMat(ctm, 0, 1),
+        applyMat(ctm, 1, 1),
+      ]
+      const xs = corners.map((c) => c[0])
+      const ys = corners.map((c) => c[1])
+      const x1 = Math.max(0, Math.min(...xs))
+      const x2 = Math.min(pageW, Math.max(...xs))
+      const y1 = Math.max(0, Math.min(...ys))
+      const y2 = Math.min(pageH, Math.max(...ys))
+      const bw = x2 - x1
+      const bh = y2 - y1
+      if (bw >= 55 && bh >= 35 && !(bw > pageW * 0.94 && bh > pageH * 0.94)) {
+        if (!imageBoxes.some((b) => Math.abs(b.x1 - x1) < 8 && Math.abs(b.y1 - y1) < 8 && Math.abs(b.x2 - x2) < 8)) {
+          imageBoxes.push({ x1, y1, x2, y2, width: bw, height: bh })
+        }
+      }
     } else if (fn === OPS.constructPath && Array.isArray(a?.[0]) && Array.isArray(a?.[1])) {
       const subOps = a[0]
       const coords = a[1]
@@ -89,7 +150,8 @@ function extractHorizontalRules(opList, OPS, pageW) {
           const ny = coords[ci++]
           const p1 = applyMat(ctm, sx, sy)
           const p2 = applyMat(ctm, nx, ny)
-          pushRule(p1[0], p1[1], p2[0], p2[1], strokeColor)
+          pushH(p1[0], p1[1], p2[0], p2[1], strokeColor)
+          pushV(p1[0], p1[1], p2[0], p2[1])
           sx = nx
           sy = ny
         } else if (so === OPS.rectangle) {
@@ -97,13 +159,7 @@ function extractHorizontalRules(opList, OPS, pageW) {
           const ry = coords[ci++]
           const rw = coords[ci++]
           const rh = coords[ci++]
-          const p1 = applyMat(ctm, rx, ry)
-          const p2 = applyMat(ctm, rx + rw, ry + rh)
-          const boxW = Math.abs(p2[0] - p1[0])
-          const boxH = Math.abs(p2[1] - p1[1])
-          if (boxW >= minRuleW && boxH <= 4.5) {
-            pushRule(Math.min(p1[0], p2[0]), (p1[1] + p2[1]) / 2, Math.max(p1[0], p2[0]), (p1[1] + p2[1]) / 2, fillColor)
-          }
+          pushRect(rx, ry, rw, rh, fillColor)
         } else if (so === OPS.curveTo) {
           sx = coords[ci + 4]
           sy = coords[ci + 5]
@@ -120,21 +176,17 @@ function extractHorizontalRules(opList, OPS, pageW) {
     } else if (fn === OPS.lineTo && a?.length >= 2) {
       const p1 = applyMat(ctm, curX, curY)
       const p2 = applyMat(ctm, a[0], a[1])
-      pushRule(p1[0], p1[1], p2[0], p2[1], strokeColor)
+      pushH(p1[0], p1[1], p2[0], p2[1], strokeColor)
+      pushV(p1[0], p1[1], p2[0], p2[1])
       curX = a[0]
       curY = a[1]
     } else if (fn === OPS.rectangle && a?.length >= 4) {
-      const p1 = applyMat(ctm, a[0], a[1])
-      const p2 = applyMat(ctm, a[0] + a[2], a[1] + a[3])
-      if (Math.abs(p2[0] - p1[0]) >= minRuleW && Math.abs(p2[1] - p1[1]) <= 4.5) {
-        pushRule(Math.min(p1[0], p2[0]), (p1[1] + p2[1]) / 2, Math.max(p1[0], p2[0]), (p1[1] + p2[1]) / 2, fillColor)
-      }
+      pushRect(a[0], a[1], a[2], a[3], fillColor)
     }
   }
-  return rules
+  return { hLines, vLines, imageBoxes }
 }
 
-/** Resolve actual font family, bold, and italic flags from pdf.js commonObjs + styles. */
 function resolveFont(page, styles, fontName) {
   let raw = fontName || ''
   let obj = null
@@ -181,19 +233,313 @@ function mergeAdjacentRuns(runs) {
   return out
 }
 
+/** Split a visual line's sorted raw items into cell segments using a fine column-gap threshold. */
+function splitLineSegments(items, gapPx) {
+  if (!items.length) return []
+  const segs = [[items[0]]]
+  for (let i = 1; i < items.length; i++) {
+    const prev = items[i - 1]
+    const cur = items[i]
+    if (cur.x0 - prev.x1 >= gapPx) {
+      segs.push([cur])
+    } else {
+      segs[segs.length - 1].push(cur)
+    }
+  }
+  return segs.map((arr) => {
+    const x0 = arr[0].x0
+    const x1 = Math.max(...arr.map((a) => a.x1))
+    const text = arr.map((a) => a.str).join(' ').replace(/\s+/g, ' ').trim()
+    return { x0, x1, cx: (x0 + x1) / 2, items: arr, text }
+  })
+}
+
+function itemsToRuns(items) {
+  const runs = []
+  for (let k = 0; k < items.length; k++) {
+    const it = items[k]
+    let txt = it.str
+    if (k === 0) txt = txt.trimStart()
+    if (k === items.length - 1) txt = txt.trimEnd()
+    if (k > 0) {
+      const gap = it.x0 - items[k - 1].x1
+      const prevTxt = runs[runs.length - 1]?.text || ''
+      if (gap > it.size * 0.14 && !prevTxt.endsWith(' ') && !txt.startsWith(' ')) {
+        txt = ' ' + txt
+      }
+    }
+    runs.push({ text: txt, bold: it.bold, italic: it.italic, size_pt: it.size, font: it.font, color: '', tab_before: false })
+  }
+  return mergeAdjacentRuns(runs)
+}
+
+/** Cluster segment X-intervals into non-overlapping column bands. */
+function clusterColumns(segments) {
+  if (!segments.length) return []
+  const sorted = segments.map((s) => ({ x0: s.x0, x1: s.x1 })).sort((a, b) => a.x0 - b.x0)
+  const bands = [{ x0: sorted[0].x0, x1: sorted[0].x1 }]
+  for (let i = 1; i < sorted.length; i++) {
+    const cur = sorted[i]
+    const last = bands[bands.length - 1]
+    // Merge only if intervals actually overlap (within 1.5pt)
+    if (cur.x0 <= last.x1 + 1.5) {
+      last.x1 = Math.max(last.x1, cur.x1)
+    } else {
+      bands.push({ x0: cur.x0, x1: cur.x1 })
+    }
+  }
+  return bands
+}
+
+function isCaptionOrHeading(text) {
+  return /^(Tabel|Table|Gambar|Figure|Fig\.?|Grafik)\s+\d+/i.test(text.trim())
+}
+
 /**
- * Extract structured, layout-preserving page representation for Rust `buildDocx`.
+ * Detect contiguous ranges of visual lines that form real tables (both bordered and academic horizontal-rule tables).
+ */
+function detectTables(lines, hLines, vLines, contentLeft, contentRight) {
+  const n = lines.length
+  const contentW = Math.max(180, contentRight - contentLeft)
+  const segPerLine = lines.map((l) => splitLineSegments(l.items, Math.max(8, l.size * 0.88)))
+  const textPerLine = lines.map((l) => l.items.map((i) => i.str).join(' ').replace(/\s+/g, ' ').trim())
+
+  const isTableRowCandidate = (i) => {
+    const txt = textPerLine[i]
+    if (!txt || isCaptionOrHeading(txt)) return false
+    const segs = segPerLine[i]
+    if (segs.length >= 2) {
+      // Reject regular justified prose lines (long sentence with many normal spaces & tiny gaps)
+      const avgSegWords = segs.reduce((s, g) => s + g.text.split(/\s+/).length, 0) / segs.length
+      if (segs.length === 2 && avgSegWords > 5 && segs[1].x0 - segs[0].x1 < lines[i].size * 1.8) return false
+      return true
+    }
+    return false
+  }
+
+  const tables = [] // [{ startIdx, endIdx, colBands, hasVerticalBorders }]
+  const used = new Set()
+
+  let i = 0
+  while (i < n) {
+    if (!isTableRowCandidate(i) || used.has(i)) {
+      i++
+      continue
+    }
+
+    // Grow contiguous block of tabular rows
+    let end = i
+    while (end + 1 < n && !used.has(end + 1)) {
+      const gapY = lines[end].y - lines[end + 1].y
+      const maxRowGap = Math.max(24, lines[end].size * 3.1)
+      if (gapY < 0 || gapY > maxRowGap) break
+      if (isTableRowCandidate(end + 1)) {
+        end++
+      } else {
+        break
+      }
+    }
+
+    const rowCount = end - i + 1
+    if (rowCount >= 2) {
+      // Check if an unsplit header line sits directly above row `i` (e.g. "Fitur Akurasi (%) ME (%) Runtime (detik)")
+      let start = i
+      if (start > 0 && !used.has(start - 1) && !isCaptionOrHeading(textPerLine[start - 1])) {
+        const gapAbove = lines[start - 1].y - lines[start].y
+        if (gapAbove > 0 && gapAbove <= Math.max(24, lines[start].size * 3.0)) {
+          const prevLine = lines[start - 1]
+          const blockMinX = Math.min(...lines.slice(start, end + 1).map((l) => l.minX))
+          const blockMaxX = Math.max(...lines.slice(start, end + 1).map((l) => l.maxX))
+          // If the line above aligns horizontally with the table span and is short/header-like (not a long prose line ending with period)
+          const prevTxt = textPerLine[start - 1]
+          const spansTable = prevLine.minX >= blockMinX - 24 && prevLine.maxX <= blockMaxX + 24 && prevLine.maxX - prevLine.minX >= (blockMaxX - blockMinX) * 0.55
+          if (spansTable && !/[.?!]$/.test(prevTxt) && prevLine.items.length >= 2) {
+            start--
+          }
+        }
+      }
+
+      // Compute column X-bands from the data rows first (they always have cleanest gaps!)
+      const dataSegs = []
+      for (let r = i; r <= end; r++) dataSegs.push(...segPerLine[r])
+      let colBands = clusterColumns(dataSegs)
+
+      // Check vertical lines inside this Y-band for explicit grid borders
+      const yTop = lines[start].y + lines[start].size
+      const yBot = lines[end].y - 6
+      const innerV = vLines.filter((v) => v.y2 >= yBot && v.y1 <= yTop)
+      const hasVerticalBorders = innerV.length >= 2
+
+      // If explicit vertical grid lines exist and define >= 2 columns, refine column bands using them
+      if (hasVerticalBorders) {
+        const vx = [...new Set(innerV.map((v) => Math.round(v.x / 3) * 3))].sort((a, b) => a - b)
+        if (vx.length >= 3) {
+          colBands = []
+          for (let k = 0; k < vx.length - 1; k++) {
+            if (vx[k + 1] - vx[k] >= 18) colBands.push({ x0: vx[k], x1: vx[k + 1] })
+          }
+        }
+      }
+
+      // Validate: must have >= 2 columns and genuine columnar alignment
+      const multiColRows = []
+      for (let r = start; r <= end; r++) {
+        const colsHit = new Set()
+        for (const it of lines[r].items) {
+          const cx = (it.x0 + it.x1) / 2
+          let best = 0
+          let bestD = Infinity
+          for (let c = 0; c < colBands.length; c++) {
+            const b = colBands[c]
+            const d = cx >= b.x0 && cx <= b.x1 ? 0 : Math.min(Math.abs(cx - b.x0), Math.abs(cx - b.x1))
+            if (d < bestD) {
+              bestD = d
+              best = c
+            }
+          }
+          colsHit.add(best)
+        }
+        if (colsHit.size >= 2) multiColRows.push(r)
+      }
+
+      // Guard against false positive on 2 consecutive CV company-date lines (which span full width & have 2 cols with huge middle gap)
+      const hasHRuleNearby = hLines.some((h) => h.y >= yBot - 10 && h.y <= yTop + 12)
+      const hasTableCaptionAbove = start > 0 && /^(Tabel|Table)\s+\d+/i.test(textPerLine[start - 1])
+      const validTable =
+        colBands.length >= 3 ||
+        (colBands.length === 2 && (hasVerticalBorders || hasHRuleNearby || hasTableCaptionAbove || multiColRows.length >= 3))
+
+      if (validTable && multiColRows.length >= 2) {
+        // Compute table width & alignment
+        const tMinX = Math.min(...colBands.map((b) => b.x0))
+        const tMaxX = Math.max(...colBands.map((b) => b.x1))
+        const leftGap = Math.max(0, tMinX - contentLeft)
+        const rightGap = Math.max(0, contentRight - tMaxX)
+        const tAlign = Math.abs(leftGap - rightGap) <= 26 && tMaxX - tMinX < contentW * 0.92 ? 'center' : 'left'
+
+        tables.push({ startIdx: start, endIdx: end, colBands, hasVerticalBorders, align: tAlign, yTop, yBot })
+        for (let r = start; r <= end; r++) used.add(r)
+        i = end + 1
+        continue
+      }
+    }
+    i = end + 1
+  }
+
+  return tables
+}
+
+/** Build a native OOXML Table block from a detected line range & column bands. */
+function buildTableBlock(lines, tableMeta, prevY) {
+  const { startIdx, endIdx, colBands, hasVerticalBorders, align } = tableMeta
+  const colCount = colBands.length
+
+  // Compute column boundaries (midpoints between adjacent bands) for crisp token assignment
+  const splits = []
+  for (let c = 0; c < colCount - 1; c++) {
+    splits.push((colBands[c].x1 + colBands[c + 1].x0) / 2)
+  }
+
+  const assignCol = (item) => {
+    const cx = (item.x0 + item.x1) / 2
+    for (let c = 0; c < splits.length; c++) {
+      if (cx < splits[c]) return c
+    }
+    return colCount - 1
+  }
+
+  // Build rows by assigning EVERY raw text item (or sub-word when a single pdf.js string spans 2 columns!)
+  const rowsItems = []
+  for (let r = startIdx; r <= endIdx; r++) {
+    const rowCols = Array.from({ length: colCount }, () => [])
+    for (const it of lines[r].items) {
+      // Check if a single wide pdf.js text item spans across a column split (e.g. "Fitur Akurasi (%)" or "RGB 99.05")
+      const spansSplit = splits.some((sx) => it.x0 + 4 < sx && it.x1 - 4 > sx)
+      if (spansSplit && /\s/.test(it.str.trim())) {
+        // Approximate sub-token X coordinates proportionally by character position
+        const str = it.str
+        const totalChars = Math.max(1, str.length)
+        const charW = (it.x1 - it.x0) / totalChars
+        const re = /\S+/g
+        let m
+        while ((m = re.exec(str)) !== null) {
+          const sx0 = it.x0 + m.index * charW
+          const sx1 = sx0 + m[0].length * charW
+          const sub = { ...it, str: m[0], x0: sx0, x1: sx1 }
+          rowCols[assignCol(sub)].push(sub)
+        }
+      } else {
+        rowCols[assignCol(it)].push(it)
+      }
+    }
+    rowsItems.push(rowCols)
+  }
+
+  // Detect column alignment (numeric columns -> center, text-heavy first column -> left unless centered)
+  const colAligns = Array.from({ length: colCount }, (_, c) => {
+    let numeric = 0
+    let nonEmpty = 0
+    for (let r = 1; r < rowsItems.length; r++) {
+      const txt = rowsItems[r][c].map((x) => x.str).join(' ').trim()
+      if (!txt) continue
+      nonEmpty++
+      if (/^[\d.,%+\-–()]+$/.test(txt)) numeric++
+    }
+    if (nonEmpty > 0 && numeric / nonEmpty >= 0.65) return 'center'
+    return c === 0 ? 'left' : 'center'
+  })
+
+  // Compute proportional column widths (with comfortable cell padding)
+  const colWidths = colBands.map((b, c) => {
+    const leftEdge = c === 0 ? b.x0 : splits[c - 1]
+    const rightEdge = c === colCount - 1 ? b.x1 : splits[c]
+    return +Math.max(46, rightEdge - leftEdge + 14).toFixed(1)
+  })
+
+  const rows = rowsItems.map((rowCols, ri) =>
+    rowCols.map((cellItems, ci) => {
+      cellItems.sort((a, b) => a.x0 - b.x0)
+      const runs = itemsToRuns(cellItems)
+      return {
+        text: runs.map((r) => r.text).join('').trim(),
+        runs,
+        align: ri === 0 ? 'center' : colAligns[ci],
+        is_header: ri === 0,
+      }
+    }),
+  )
+
+  const spaceBefore = prevY != null ? +Math.max(2, Math.min(18, prevY - lines[startIdx].y - lines[startIdx].size * 1.4)).toFixed(1) : 4
+  return {
+    kind: 'table',
+    rows,
+    col_widths_pt: colWidths,
+    align,
+    has_vertical_borders: hasVerticalBorders,
+    space_before_pt: spaceBefore,
+    space_after_pt: 6,
+    _yTop: lines[startIdx].y + lines[startIdx].size,
+    _yBot: lines[endIdx].y,
+  }
+}
+
+/**
+ * Extract structured, layout-preserving page blocks (paragraphs, real tables, figure regions) for Rust `buildDocx`.
  */
 export async function extractPageLayout(page, OPS) {
   const vp = page.getViewport({ scale: 1.0 })
   const pageW = vp.width
   const pageH = vp.height
 
-  // Calling getOperatorList first ensures font objects in commonObjs are populated
-  let rules = []
+  let hLines = []
+  let vLines = []
+  let imageBoxes = []
   try {
     const opList = await page.getOperatorList()
-    rules = extractHorizontalRules(opList, OPS, pageW)
+    const g = extractGraphics(opList, OPS, pageW, pageH)
+    hLines = g.hLines
+    vLines = g.vLines
+    imageBoxes = g.imageBoxes
   } catch {}
 
   const tc = await page.getTextContent()
@@ -235,13 +581,16 @@ export async function extractPageLayout(page, OPS) {
       margin_top_pt: 42,
       margin_bottom_pt: 42,
       paragraphs: [],
+      blocks: [],
+      figureBoxes: [],
       charCount: 0,
     }
   }
 
-  // Estimate page content boundaries (including horizontal divider lines)
-  const xsLeft = rawItems.map((i) => i.x0).concat(rules.map((r) => r.x1))
-  const xsRight = rawItems.map((i) => i.x1).concat(rules.map((r) => r.x2))
+  // Page content boundaries
+  const longHRules = hLines.filter((r) => r.x2 - r.x1 >= pageW * 0.25)
+  const xsLeft = rawItems.map((i) => i.x0).concat(longHRules.map((r) => r.x1))
+  const xsRight = rawItems.map((i) => i.x1).concat(longHRules.map((r) => r.x2))
   const ys = rawItems.map((i) => i.y)
   const contentLeft = Math.max(18, Math.min(...xsLeft))
   const contentRight = Math.min(pageW - 18, Math.max(...xsRight))
@@ -266,25 +615,65 @@ export async function extractPageLayout(page, OPS) {
       lines.push({ y: it.y, size: it.size, items: [it] })
     }
   }
+  for (const l of lines) {
+    l.items.sort((a, b) => a.x0 - b.x0)
+    l.minX = l.items[0].x0
+    l.maxX = Math.max(...l.items.map((i) => i.x1))
+    l.size = +(l.items.reduce((s, i) => s + i.size, 0) / l.items.length).toFixed(1)
+  }
 
-  // Convert each visual line into structured clusters, runs, alignment, tabs, and indent
-  const structured = lines.map((line) => {
-    line.items.sort((a, b) => a.x0 - b.x0)
-    const minX = line.items[0].x0
-    const maxX = Math.max(...line.items.map((i) => i.x1))
-    const avgSize = +(line.items.reduce((s, i) => s + i.size, 0) / line.items.length).toFixed(1)
+  // 1. Detect real tables
+  const detectedTables = detectTables(lines, hLines, vLines, contentLeft, contentRight)
+  const tableStartMap = new Map(detectedTables.map((t) => [t.startIdx, t]))
+  const tableLineSet = new Set()
+  for (const t of detectedTables) {
+    for (let r = t.startIdx; r <= t.endIdx; r++) tableLineSet.add(r)
+  }
 
-    // Split line into horizontal clusters separated by large gaps (e.g., Company Left <-> Date Right)
-    const tabGapThreshold = Math.max(28, avgSize * 3.0)
-    const clusters = [[line.items[0]]]
-    for (let i = 1; i < line.items.length; i++) {
-      const prev = line.items[i - 1]
-      const cur = line.items[i]
-      if (cur.x0 - prev.x1 > tabGapThreshold) {
-        clusters.push([cur])
-      } else {
-        clusters[clusters.length - 1].push(cur)
+  // 2. Detect vector figure/chart gaps directly above "Gambar X." / "Figure X." captions if no raster image already covers that gap
+  const figureBoxes = [...imageBoxes]
+  for (let i = 0; i < lines.length; i++) {
+    if (tableLineSet.has(i)) continue
+    const txt = lines[i].items.map((x) => x.str).join(' ').trim()
+    if (/^(Gambar|Figure|Fig\.?|Grafik)\s+\d+/i.test(txt)) {
+      const capY = lines[i].y + lines[i].size + 4
+      const prevY = i > 0 ? lines[i - 1].y - 6 : pageH - marginTop
+      const gap = prevY - capY
+      if (gap >= 75) {
+        const covered = figureBoxes.some((b) => b.y1 < prevY && b.y2 > capY)
+        if (!covered) {
+          figureBoxes.push({
+            x1: contentLeft,
+            x2: contentRight,
+            y1: capY,
+            y2: prevY,
+            width: contentRight - contentLeft,
+            height: gap,
+          })
+        }
       }
+    }
+  }
+  // Sort figures top-to-bottom (higher y2 first in PDF space)
+  figureBoxes.sort((a, b) => b.y2 - a.y2)
+
+  // 3. Build unified ordered blocks (paragraphs + real tables)
+  const blocks = []
+  let prevY = null
+
+  // Horizontal divider rules that are NOT inside a detected table
+  const nonTableRules = longHRules.filter(
+    (r) => !detectedTables.some((t) => r.y >= t.yBot - 8 && r.y <= t.yTop + 8),
+  )
+
+  const buildStructuredLine = (line) => {
+    const tabGapThreshold = Math.max(28, line.size * 3.0)
+    const clusters = [[line.items[0]]]
+    for (let k = 1; k < line.items.length; k++) {
+      const prev = line.items[k - 1]
+      const cur = line.items[k]
+      if (cur.x0 - prev.x1 > tabGapThreshold) clusters.push([cur])
+      else clusters[clusters.length - 1].push(cur)
     }
 
     const runs = []
@@ -300,29 +689,9 @@ export async function extractPageLayout(page, OPS) {
           pos_pt: isRightCol ? +contentW.toFixed(1) : +Math.max(12, clMinX - contentLeft).toFixed(1),
         })
       }
-
-      for (let k = 0; k < cl.length; k++) {
-        const it = cl[k]
-        let txt = it.str
-        if (k === 0) txt = txt.trimStart()
-        if (k === cl.length - 1) txt = txt.trimEnd()
-        if (k > 0) {
-          const gap = it.x0 - cl[k - 1].x1
-          const prevTxt = runs[runs.length - 1]?.text || ''
-          if (gap > it.size * 0.14 && !prevTxt.endsWith(' ') && !txt.startsWith(' ')) {
-            txt = ' ' + txt
-          }
-        }
-        runs.push({
-          text: txt,
-          bold: it.bold,
-          italic: it.italic,
-          size_pt: it.size,
-          font: it.font,
-          color: '',
-          tab_before: ci > 0 && k === 0,
-        })
-      }
+      const clRuns = itemsToRuns(cl)
+      if (ci > 0 && clRuns.length) clRuns[0].tab_before = true
+      runs.push(...clRuns)
     }
 
     const mergedRuns = mergeAdjacentRuns(runs)
@@ -331,10 +700,9 @@ export async function extractPageLayout(page, OPS) {
     const boldChars = mergedRuns.filter((r) => r.bold).reduce((s, r) => s + r.text.length, 0)
     const italicChars = mergedRuns.filter((r) => r.italic).reduce((s, r) => s + r.text.length, 0)
 
-    // Detect alignment & indentation
-    const leftGap = Math.max(0, minX - contentLeft)
-    const rightGap = Math.max(0, contentRight - maxX)
-    const lineW = maxX - minX
+    const leftGap = Math.max(0, line.minX - contentLeft)
+    const rightGap = Math.max(0, contentRight - line.maxX)
+    const lineW = line.maxX - line.minX
     let align = 'left'
     let indent = 0
 
@@ -350,11 +718,23 @@ export async function extractPageLayout(page, OPS) {
       indent = +leftGap.toFixed(1)
     }
 
+    // Check if a horizontal divider rule sits directly below this line
+    let bottom_border = false
+    let border_color = ''
+    for (const r of nonTableRules) {
+      const dist = line.y - r.y
+      if (dist > 0.5 && dist <= Math.max(18, line.size * 1.5)) {
+        bottom_border = true
+        border_color = r.color || '1E293B'
+        break
+      }
+    }
+
     return {
       y: line.y,
-      minX,
-      maxX,
-      size: avgSize,
+      minX: line.minX,
+      maxX: line.maxX,
+      size: line.size,
       align,
       indent,
       tabs,
@@ -362,34 +742,34 @@ export async function extractPageLayout(page, OPS) {
       fullText,
       mainBold: boldChars / totalLen >= 0.65,
       mainItalic: italicChars / totalLen >= 0.65,
-      bottom_border: false,
-      border_color: '',
-    }
-  })
-
-  // Attach horizontal divider lines to the visual line directly above each rule
-  for (const r of rules) {
-    let bestIdx = -1
-    let bestDist = Infinity
-    for (let i = 0; i < structured.length; i++) {
-      const dist = structured[i].y - r.y
-      if (dist > 0.5 && dist <= Math.max(18, structured[i].size * 1.5) && dist < bestDist) {
-        bestDist = dist
-        bestIdx = i
-      }
-    }
-    if (bestIdx >= 0) {
-      structured[bestIdx].bottom_border = true
-      structured[bestIdx].border_color = r.color || '1E293B'
+      bottom_border,
+      border_color,
     }
   }
 
-  // Merge wrapped lines into paragraphs WITHOUT breaking headings, right-tabs, centered headers, or distinct styles
-  const paragraphs = []
-  for (let i = 0; i < structured.length; i++) {
-    const cur = structured[i]
-    if (!cur.fullText) continue
-    const prev = paragraphs[paragraphs.length - 1]
+  let idx = 0
+  while (idx < lines.length) {
+    if (tableStartMap.has(idx)) {
+      const tMeta = tableStartMap.get(idx)
+      const tblBlock = buildTableBlock(lines, tMeta, prevY)
+      blocks.push(tblBlock)
+      prevY = lines[tMeta.endIdx].y
+      idx = tMeta.endIdx + 1
+      continue
+    }
+    if (tableLineSet.has(idx)) {
+      idx++
+      continue
+    }
+
+    const cur = buildStructuredLine(lines[idx])
+    if (!cur.fullText) {
+      idx++
+      continue
+    }
+
+    const prevBlk = blocks[blocks.length - 1]
+    const prev = prevBlk?.kind === 'paragraph' ? prevBlk : null
     const gapY = prev ? prev._lastY - cur.y : 0
 
     const canMerge =
@@ -406,7 +786,9 @@ export async function extractPageLayout(page, OPS) {
       gapY > 0 &&
       gapY <= prev._size * 1.65 &&
       prev._lastMaxX >= contentLeft + contentW * 0.72 &&
-      !/^([•\-–—*]|\d+[.)])\s/.test(cur.fullText)
+      !/^([•\-–—*]|\d+[.)])\s/.test(cur.fullText) &&
+      !isCaptionOrHeading(cur.fullText) &&
+      !isCaptionOrHeading(prev.runs.map((r) => r.text).join(''))
 
     if (canMerge) {
       const lastRun = prev.runs[prev.runs.length - 1]
@@ -417,13 +799,15 @@ export async function extractPageLayout(page, OPS) {
       prev.runs = mergeAdjacentRuns([...prev.runs, ...cur.runs])
       prev._lastY = cur.y
       prev._lastMaxX = cur.maxX
+      prev._yBot = cur.y
       if (cur.bottom_border) {
         prev.bottom_border = true
         prev.border_color = cur.border_color
       }
     } else {
-      const spaceBefore = prev ? +Math.max(0, Math.min(22, gapY - prev._size * 1.35)).toFixed(1) : 0
-      paragraphs.push({
+      const spaceBefore = prevY != null ? +Math.max(0, Math.min(22, prevY - cur.y - cur.size * 1.35)).toFixed(1) : 0
+      blocks.push({
+        kind: 'paragraph',
         runs: cur.runs,
         align: cur.align,
         indent_left_pt: cur.indent,
@@ -438,9 +822,16 @@ export async function extractPageLayout(page, OPS) {
         _size: cur.size,
         _bold: cur.mainBold,
         _italic: cur.mainItalic,
+        _yTop: cur.y + cur.size,
+        _yBot: cur.y,
       })
     }
+    prevY = cur.y
+    idx++
   }
+
+  // Strip internal fields while keeping vertical coordinates for figure interleaving in ConvertDocTab
+  const cleanBlocks = blocks.map(({ _lastY, _lastMaxX, _size, _bold, _italic, ...rest }) => rest)
 
   return {
     width_pt: +pageW.toFixed(2),
@@ -449,7 +840,9 @@ export async function extractPageLayout(page, OPS) {
     margin_right_pt: +marginRight.toFixed(1),
     margin_top_pt: +marginTop.toFixed(1),
     margin_bottom_pt: +marginBottom.toFixed(1),
-    paragraphs: paragraphs.map(({ _lastY, _lastMaxX, _size, _bold, _italic, ...clean }) => clean),
+    paragraphs: cleanBlocks.filter((b) => b.kind === 'paragraph'),
+    blocks: cleanBlocks,
+    figureBoxes,
     charCount: totalChars,
   }
 }

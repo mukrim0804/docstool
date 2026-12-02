@@ -27,6 +27,9 @@ pub struct DocxInput {
 pub struct DocxPage {
     #[serde(default)]
     pub paragraphs: Vec<DocxParagraph>,
+    /// Unified ordered blocks (paragraphs, real tables, inline figures). Takes precedence over `paragraphs` when non-empty.
+    #[serde(default)]
+    pub blocks: Vec<DocxBlock>,
     /// Page geometry in PDF points (defaults to A4 595.28 x 841.89)
     #[serde(default = "default_a4_w")]
     pub width_pt: f32,
@@ -43,6 +46,49 @@ pub struct DocxPage {
     pub image_index: Option<usize>,
     pub image_width: Option<u32>,
     pub image_height: Option<u32>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DocxBlock {
+    Paragraph(DocxParagraph),
+    Table(DocxTable),
+    Image {
+        image_index: usize,
+        width_pt: f32,
+        height_pt: f32,
+        #[serde(default = "default_center")]
+        align: String,
+    },
+}
+
+fn default_center() -> String { "center".into() }
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct DocxTable {
+    pub rows: Vec<Vec<DocxTableCell>>,
+    #[serde(default)]
+    pub col_widths_pt: Vec<f32>,
+    #[serde(default = "default_center")]
+    pub align: String,
+    #[serde(default)]
+    pub has_vertical_borders: bool,
+    #[serde(default)]
+    pub space_before_pt: f32,
+    #[serde(default)]
+    pub space_after_pt: f32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct DocxTableCell {
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub runs: Vec<DocxRun>,
+    #[serde(default = "default_left")]
+    pub align: String,
+    #[serde(default)]
+    pub is_header: bool,
 }
 
 fn default_a4_w() -> f32 { 595.28 }
@@ -139,6 +185,256 @@ fn pt_to_twips(pt: f32) -> i32 {
     (pt * 20.0).round() as i32
 }
 
+fn emit_runs(body: &mut String, runs: &[DocxRun]) {
+    for run in runs {
+        body.push_str("<w:r><w:rPr>");
+        let font_name = if run.font.trim().is_empty() { "Arial" } else { run.font.trim() };
+        let fe = xml_escape(font_name);
+        body.push_str(&format!(r#"<w:rFonts w:ascii="{fe}" w:hAnsi="{fe}" w:cs="{fe}"/>"#));
+        if run.bold {
+            body.push_str("<w:b/>");
+        }
+        if run.italic {
+            body.push_str("<w:i/>");
+        }
+        if let Some(col) = clean_hex_color(&run.color) {
+            body.push_str(&format!(r#"<w:color w:val="{col}"/>"#));
+        }
+        let sz_half = ((if run.size_pt > 4.0 { run.size_pt } else { 10.5 }) * 2.0).round() as u32;
+        body.push_str(&format!(r#"<w:sz w:val="{sz_half}"/><w:szCs w:val="{sz_half}"/>"#));
+        body.push_str("</w:rPr>");
+        if run.tab_before {
+            body.push_str("<w:tab/>");
+        }
+        body.push_str(r#"<w:t xml:space="preserve">"#);
+        body.push_str(&xml_escape(&run.text));
+        body.push_str("</w:t></w:r>");
+    }
+}
+
+fn emit_paragraph(body: &mut String, p: &DocxParagraph) -> bool {
+    let runs: Vec<DocxRun> = if !p.runs.is_empty() {
+        p.runs.clone()
+    } else if !p.text.trim().is_empty() {
+        vec![DocxRun {
+            text: p.text.trim().to_string(),
+            bold: p.bold || p.heading > 0,
+            italic: p.italic,
+            size_pt: match p.heading {
+                1 => 16.0,
+                2 => 13.0,
+                _ => 10.5,
+            },
+            font: String::new(),
+            color: String::new(),
+            tab_before: false,
+        }]
+    } else {
+        return false;
+    };
+
+    body.push_str("<w:p><w:pPr>");
+    let jc = match p.align.as_str() {
+        "center" => Some("center"),
+        "right" => Some("right"),
+        "both" | "justify" => Some("both"),
+        _ => None,
+    };
+    if let Some(j) = jc {
+        body.push_str(&format!(r#"<w:jc w:val="{j}"/>"#));
+    }
+    if p.bottom_border {
+        let col = clean_hex_color(&p.border_color).unwrap_or_else(|| "1E293B".into());
+        body.push_str(&format!(
+            r#"<w:pBdr><w:bottom w:val="single" w:sz="6" w:space="3" w:color="{col}"/></w:pBdr>"#
+        ));
+    }
+    if !p.tabs.is_empty() {
+        body.push_str("<w:tabs>");
+        for t in &p.tabs {
+            let val = match t.align.as_str() {
+                "right" => "right",
+                "center" => "center",
+                _ => "left",
+            };
+            let pos = pt_to_twips(t.pos_pt.max(10.0));
+            body.push_str(&format!(r#"<w:tab w:val="{val}" w:pos="{pos}"/>"#));
+        }
+        body.push_str("</w:tabs>");
+    }
+    let before = pt_to_twips(p.space_before_pt.clamp(0.0, 72.0));
+    let after = pt_to_twips(p.space_after_pt.clamp(0.0, 72.0));
+    if p.line_spacing_pt > 6.0 {
+        let line = pt_to_twips(p.line_spacing_pt.clamp(8.0, 48.0));
+        body.push_str(&format!(
+            r#"<w:spacing w:before="{before}" w:after="{after}" w:line="{line}" w:lineRule="atLeast"/>"#
+        ));
+    } else {
+        body.push_str(&format!(
+            r#"<w:spacing w:before="{before}" w:after="{after}" w:line="264" w:lineRule="auto"/>"#
+        ));
+    }
+    if p.indent_left_pt > 2.0 {
+        let ind = pt_to_twips(p.indent_left_pt.clamp(0.0, 240.0));
+        body.push_str(&format!(r#"<w:ind w:left="{ind}"/>"#));
+    }
+    body.push_str("</w:pPr>");
+    emit_runs(body, &runs);
+    body.push_str("</w:p>");
+    true
+}
+
+fn emit_table(body: &mut String, t: &DocxTable, max_content_w_pt: f32) -> bool {
+    if t.rows.is_empty() {
+        return false;
+    }
+    let col_count = t.rows.iter().map(|r| r.len()).max().unwrap_or(0);
+    if col_count == 0 {
+        return false;
+    }
+
+    // Compute normalized column widths (fit within page content width)
+    let mut widths: Vec<f32> = if t.col_widths_pt.len() == col_count {
+        t.col_widths_pt.iter().map(|w| w.max(36.0)).collect()
+    } else {
+        vec![(max_content_w_pt / col_count as f32).max(40.0); col_count]
+    };
+    let sum_w: f32 = widths.iter().sum();
+    if sum_w > max_content_w_pt {
+        let scale = max_content_w_pt / sum_w;
+        for w in &mut widths {
+            *w *= scale;
+        }
+    }
+    let total_tw = pt_to_twips(widths.iter().sum::<f32>());
+    let jc = match t.align.as_str() {
+        "right" => "right",
+        "left" => "left",
+        _ => "center",
+    };
+
+    // Border style: full grid when PDF had vertical borders, clean academic horizontal + subtle inner grid otherwise
+    let inner_v = if t.has_vertical_borders {
+        r#"<w:insideV w:val="single" w:sz="4" w:space="0" w:color="94A3B8"/>"#
+    } else {
+        r#"<w:insideV w:val="single" w:sz="4" w:space="0" w:color="E2E8F0"/>"#
+    };
+    let side_b = if t.has_vertical_borders {
+        r#"<w:left w:val="single" w:sz="6" w:space="0" w:color="64748B"/><w:right w:val="single" w:sz="6" w:space="0" w:color="64748B"/>"#
+    } else {
+        r#"<w:left w:val="none"/><w:right w:val="none"/>"#
+    };
+
+    if t.space_before_pt > 2.0 {
+        let sb = pt_to_twips(t.space_before_pt.min(24.0));
+        body.push_str(&format!(r#"<w:p><w:pPr><w:spacing w:before="0" w:after="{sb}" w:line="40" w:lineRule="exact"/></w:pPr></w:p>"#));
+    }
+
+    body.push_str(&format!(
+        r#"<w:tbl><w:tblPr><w:tblW w:w="{total_tw}" w:type="dxa"/><w:jc w:val="{jc}"/><w:tblBorders><w:top w:val="single" w:sz="8" w:space="0" w:color="334155"/><w:bottom w:val="single" w:sz="8" w:space="0" w:color="334155"/>{side_b}<w:insideH w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/>{inner_v}</w:tblBorders><w:tblCellMar><w:top w:w="65" w:type="dxa"/><w:left w:w="100" w:type="dxa"/><w:bottom w:w="65" w:type="dxa"/><w:right w:w="100" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid>"#
+    ));
+    for w in &widths {
+        body.push_str(&format!(r#"<w:gridCol w:w="{}"/>"#, pt_to_twips(*w)));
+    }
+    body.push_str("</w:tblGrid>");
+
+    for (ri, row) in t.rows.iter().enumerate() {
+        let is_hdr_row = ri == 0 && row.iter().any(|c| c.is_header);
+        body.push_str("<w:tr>");
+        if is_hdr_row {
+            body.push_str("<w:trPr><w:tblHeader/></w:trPr>");
+        }
+        for ci in 0..col_count {
+            let cell = row.get(ci);
+            let cw = pt_to_twips(widths[ci]);
+            let is_hdr = cell.map(|c| c.is_header).unwrap_or(false) || is_hdr_row;
+            body.push_str(&format!(r#"<w:tc><w:tcPr><w:tcW w:w="{cw}" w:type="dxa"/><w:vAlign w:val="center"/>"#));
+            if is_hdr {
+                body.push_str(r#"<w:shd w:val="clear" w:color="auto" w:fill="F1F5F9"/>"#);
+                body.push_str(r#"<w:tcBorders><w:bottom w:val="single" w:sz="6" w:space="0" w:color="475569"/></w:tcBorders>"#);
+            }
+            body.push_str("</w:tcPr>");
+
+            let align = cell.map(|c| c.align.as_str()).unwrap_or("left");
+            let cjc = match align {
+                "center" => "center",
+                "right" => "right",
+                _ => "left",
+            };
+            body.push_str(&format!(
+                r#"<w:p><w:pPr><w:jc w:val="{cjc}"/><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>"#
+            ));
+            if let Some(c) = cell {
+                if !c.runs.is_empty() {
+                    let styled: Vec<DocxRun> = c
+                        .runs
+                        .iter()
+                        .map(|r| {
+                            let mut r2 = r.clone();
+                            if is_hdr {
+                                r2.bold = true;
+                            }
+                            r2
+                        })
+                        .collect();
+                    emit_runs(body, &styled);
+                } else if !c.text.trim().is_empty() {
+                    let r = DocxRun {
+                        text: c.text.trim().to_string(),
+                        bold: is_hdr,
+                        italic: false,
+                        size_pt: 10.0,
+                        font: "Arial".into(),
+                        color: String::new(),
+                        tab_before: false,
+                    };
+                    emit_runs(body, &[r]);
+                }
+            }
+            body.push_str("</w:p></w:tc>");
+        }
+        body.push_str("</w:tr>");
+    }
+    body.push_str("</w:tbl>");
+
+    if t.space_after_pt > 1.0 {
+        let sa = pt_to_twips(t.space_after_pt.min(24.0));
+        body.push_str(&format!(r#"<w:p><w:pPr><w:spacing w:before="0" w:after="{sa}" w:line="40" w:lineRule="exact"/></w:pPr></w:p>"#));
+    }
+    true
+}
+
+fn emit_image<'a>(
+    body: &mut String,
+    media: &mut Vec<(String, String, &'a [u8])>,
+    doc_pr_id: &mut u32,
+    bytes: &'a [u8],
+    w_pt: f32,
+    h_pt: f32,
+    max_w_pt: f32,
+    max_h_pt: f32,
+    align: &str,
+) {
+    let rid = format!("rIdImg{}", media.len() + 1);
+    let fname = format!("page{}.jpeg", media.len() + 1);
+    media.push((rid.clone(), fname, bytes));
+
+    let scale = (max_w_pt / w_pt.max(1.0)).min(max_h_pt / h_pt.max(1.0)).min(1.0);
+    let cx = ((w_pt.max(1.0) * scale) as f64 * 12_700.0).round() as u64;
+    let cy = ((h_pt.max(1.0) * scale) as f64 * 12_700.0).round() as u64;
+    let pid = *doc_pr_id;
+    *doc_pr_id += 1;
+    let jc = match align {
+        "left" => "left",
+        "right" => "right",
+        _ => "center",
+    };
+
+    body.push_str(&format!(
+        r#"<w:p><w:pPr><w:jc w:val="{jc}"/><w:spacing w:before="80" w:after="80"/></w:pPr><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="{cx}" cy="{cy}"/><wp:docPr id="{pid}" name="Figure {pid}"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="{pid}" name="Figure {pid}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#
+    ));
+}
+
 pub fn build_docx(input: &DocxInput, images: &[Vec<u8>]) -> Result<Vec<u8>, String> {
     if input.pages.is_empty() {
         return Err("Tidak ada halaman untuk dijadikan dokumen Word".into());
@@ -160,138 +456,47 @@ pub fn build_docx(input: &DocxInput, images: &[Vec<u8>]) -> Result<Vec<u8>, Stri
         if idx > 0 {
             body.push_str(r#"<w:p><w:r><w:br w:type="page"/></w:r></w:p>"#);
         }
+        let max_cw = (page.width_pt - page.margin_left_pt - page.margin_right_pt).max(200.0);
+        let max_ch = (page.height_pt - page.margin_top_pt - page.margin_bottom_pt).max(200.0);
         let mut wrote_any = false;
 
-        for p in &page.paragraphs {
-            let runs: Vec<DocxRun> = if !p.runs.is_empty() {
-                p.runs.clone()
-            } else if !p.text.trim().is_empty() {
-                vec![DocxRun {
-                    text: p.text.trim().to_string(),
-                    bold: p.bold || p.heading > 0,
-                    italic: p.italic,
-                    size_pt: match p.heading {
-                        1 => 16.0,
-                        2 => 13.0,
-                        _ => 10.5,
-                    },
-                    font: String::new(),
-                    color: String::new(),
-                    tab_before: false,
-                }]
-            } else {
-                continue;
-            };
-
-            wrote_any = true;
-            body.push_str("<w:p><w:pPr>");
-
-            // Alignment
-            let jc = match p.align.as_str() {
-                "center" => Some("center"),
-                "right" => Some("right"),
-                "both" | "justify" => Some("both"),
-                _ => None,
-            };
-            if let Some(j) = jc {
-                body.push_str(&format!(r#"<w:jc w:val="{j}"/>"#));
-            }
-
-            // Bottom horizontal divider rule (matches CV headers/sections)
-            if p.bottom_border {
-                let col = clean_hex_color(&p.border_color).unwrap_or_else(|| "1E293B".into());
-                body.push_str(&format!(
-                    r#"<w:pBdr><w:bottom w:val="single" w:sz="6" w:space="3" w:color="{col}"/></w:pBdr>"#
-                ));
-            }
-
-            // Tab stops (right-aligned dates, multi-column rows)
-            if !p.tabs.is_empty() {
-                body.push_str("<w:tabs>");
-                for t in &p.tabs {
-                    let val = match t.align.as_str() {
-                        "right" => "right",
-                        "center" => "center",
-                        _ => "left",
-                    };
-                    let pos = pt_to_twips(t.pos_pt.max(10.0));
-                    body.push_str(&format!(r#"<w:tab w:val="{val}" w:pos="{pos}"/>"#));
+        if !page.blocks.is_empty() {
+            for blk in &page.blocks {
+                match blk {
+                    DocxBlock::Paragraph(p) => {
+                        if emit_paragraph(&mut body, p) {
+                            wrote_any = true;
+                        }
+                    }
+                    DocxBlock::Table(t) => {
+                        if emit_table(&mut body, t, max_cw) {
+                            wrote_any = true;
+                        }
+                    }
+                    DocxBlock::Image { image_index, width_pt, height_pt, align } => {
+                        if let Some(bytes) = images.get(*image_index) {
+                            emit_image(&mut body, &mut media, &mut doc_pr_id, bytes, *width_pt, *height_pt, max_cw, max_ch * 0.85, align);
+                            wrote_any = true;
+                        }
+                    }
                 }
-                body.push_str("</w:tabs>");
             }
-
-            // Spacing
-            let before = pt_to_twips(p.space_before_pt.clamp(0.0, 72.0));
-            let after = pt_to_twips(p.space_after_pt.clamp(0.0, 72.0));
-            if p.line_spacing_pt > 6.0 {
-                let line = pt_to_twips(p.line_spacing_pt.clamp(8.0, 48.0));
-                body.push_str(&format!(
-                    r#"<w:spacing w:before="{before}" w:after="{after}" w:line="{line}" w:lineRule="atLeast"/>"#
-                ));
-            } else {
-                body.push_str(&format!(
-                    r#"<w:spacing w:before="{before}" w:after="{after}" w:line="264" w:lineRule="auto"/>"#
-                ));
+        } else {
+            for p in &page.paragraphs {
+                if emit_paragraph(&mut body, p) {
+                    wrote_any = true;
+                }
             }
-
-            // Left indentation
-            if p.indent_left_pt > 2.0 {
-                let ind = pt_to_twips(p.indent_left_pt.clamp(0.0, 240.0));
-                body.push_str(&format!(r#"<w:ind w:left="{ind}"/>"#));
-            }
-
-            body.push_str("</w:pPr>");
-
-            // Emit runs
-            for run in &runs {
-                body.push_str("<w:r><w:rPr>");
-                let font_name = if run.font.trim().is_empty() { "Arial" } else { run.font.trim() };
-                let fe = xml_escape(font_name);
-                body.push_str(&format!(r#"<w:rFonts w:ascii="{fe}" w:hAnsi="{fe}" w:cs="{fe}"/>"#));
-                if run.bold {
-                    body.push_str("<w:b/>");
-                }
-                if run.italic {
-                    body.push_str("<w:i/>");
-                }
-                if let Some(col) = clean_hex_color(&run.color) {
-                    body.push_str(&format!(r#"<w:color w:val="{col}"/>"#));
-                }
-                let sz_half = ((if run.size_pt > 4.0 { run.size_pt } else { 10.5 }) * 2.0).round() as u32;
-                body.push_str(&format!(r#"<w:sz w:val="{sz_half}"/><w:szCs w:val="{sz_half}"/>"#));
-                body.push_str("</w:rPr>");
-                if run.tab_before {
-                    body.push_str("<w:tab/>");
-                }
-                body.push_str(r#"<w:t xml:space="preserve">"#);
-                body.push_str(&xml_escape(&run.text));
-                body.push_str("</w:t></w:r>");
-            }
-
-            body.push_str("</w:p>");
         }
 
         // Scanned page fallback image
         if let Some(img_i) = page.image_index {
             if let Some(bytes) = images.get(img_i) {
+                let iw = page.image_width.unwrap_or(1200).max(1) as f32;
+                let ih = page.image_height.unwrap_or(1697).max(1) as f32;
+                let scale = (max_cw / iw).min(max_ch / ih);
+                emit_image(&mut body, &mut media, &mut doc_pr_id, bytes, iw * scale, ih * scale, max_cw, max_ch, "center");
                 wrote_any = true;
-                let rid = format!("rIdImg{}", media.len() + 1);
-                let fname = format!("page{}.jpeg", media.len() + 1);
-                media.push((rid.clone(), fname, bytes.as_slice()));
-
-                let content_w_emu = ((page.width_pt - page.margin_left_pt - page.margin_right_pt).max(200.0) as f64) * 12_700.0;
-                let content_h_emu = ((page.height_pt - page.margin_top_pt - page.margin_bottom_pt).max(200.0) as f64) * 12_700.0;
-                let iw = page.image_width.unwrap_or(1200).max(1) as f64;
-                let ih = page.image_height.unwrap_or(1697).max(1) as f64;
-                let scale = (content_w_emu / iw).min(content_h_emu / ih);
-                let cx = (iw * scale).round() as u64;
-                let cy = (ih * scale).round() as u64;
-                let pid = doc_pr_id;
-                doc_pr_id += 1;
-
-                body.push_str(&format!(
-                    r#"<w:p><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="{cx}" cy="{cy}"/><wp:docPr id="{pid}" name="Page {pid}"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="{pid}" name="Page {pid}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#
-                ));
             }
         }
 
@@ -1220,6 +1425,7 @@ mod tests {
                     margin_right_pt: 48.0,
                     margin_top_pt: 42.0,
                     margin_bottom_pt: 42.0,
+                    blocks: vec![],
                     paragraphs: vec![
                         DocxParagraph {
                             text: String::new(),
@@ -1266,6 +1472,7 @@ mod tests {
                 DocxPage {
                     width_pt: 595.28, height_pt: 841.89,
                     margin_left_pt: 48.0, margin_right_pt: 48.0, margin_top_pt: 42.0, margin_bottom_pt: 42.0,
+                    blocks: vec![],
                     paragraphs: vec![], image_index: Some(0), image_width: Some(300), image_height: Some(200),
                 },
             ],
@@ -1304,6 +1511,63 @@ mod tests {
         .unwrap();
         let bytes = zip.finish().unwrap().into_inner();
         let pdf = docx_to_pdf(&bytes, &DocxToPdfOptions::default()).unwrap();
+        assert_eq!(Document::load_mem(&pdf).unwrap().get_pages().len(), 1);
+    }
+
+    #[test]
+    fn build_docx_with_native_table_and_inline_figure() {
+        let img = synthetic_jpeg(300, 180, 80);
+        let input = DocxInput {
+            pages: vec![DocxPage {
+                width_pt: 595.28,
+                height_pt: 841.89,
+                margin_left_pt: 48.0,
+                margin_right_pt: 48.0,
+                margin_top_pt: 42.0,
+                margin_bottom_pt: 42.0,
+                paragraphs: vec![],
+                blocks: vec![
+                    DocxBlock::Table(DocxTable {
+                        rows: vec![
+                            vec![
+                                DocxTableCell { text: "Fitur".into(), runs: vec![], align: "center".into(), is_header: true },
+                                DocxTableCell { text: "Akurasi (%)".into(), runs: vec![], align: "center".into(), is_header: true },
+                                DocxTableCell { text: "ME (%)".into(), runs: vec![], align: "center".into(), is_header: true },
+                                DocxTableCell { text: "Runtime (detik)".into(), runs: vec![], align: "center".into(), is_header: true },
+                            ],
+                            vec![
+                                DocxTableCell { text: "RGB".into(), runs: vec![], align: "left".into(), is_header: false },
+                                DocxTableCell { text: "99.05".into(), runs: vec![], align: "center".into(), is_header: false },
+                                DocxTableCell { text: "0.95".into(), runs: vec![], align: "center".into(), is_header: false },
+                                DocxTableCell { text: "55".into(), runs: vec![], align: "center".into(), is_header: false },
+                            ],
+                        ],
+                        col_widths_pt: vec![100.0, 90.0, 70.0, 100.0],
+                        align: "center".into(),
+                        has_vertical_borders: true,
+                        space_before_pt: 4.0,
+                        space_after_pt: 8.0,
+                    }),
+                    DocxBlock::Image { image_index: 0, width_pt: 300.0, height_pt: 180.0, align: "center".into() },
+                ],
+                image_index: None,
+                image_width: None,
+                image_height: None,
+            }],
+        };
+
+        let docx = build_docx(&input, &[img]).unwrap();
+        let mut ar = ZipArchive::new(Cursor::new(&docx)).unwrap();
+        let mut xml = String::new();
+        ar.by_name("word/document.xml").unwrap().read_to_string(&mut xml).unwrap();
+        assert!(xml.contains("<w:tbl>"));
+        assert!(xml.contains("<w:tblHeader/>"));
+        assert!(xml.contains("Akurasi (%)"));
+        assert!(xml.contains("99.05"));
+        assert!(ar.by_name("word/media/page1.jpeg").is_ok());
+
+        // Roundtrip back to PDF works cleanly too
+        let pdf = docx_to_pdf(&docx, &DocxToPdfOptions::default()).unwrap();
         assert_eq!(Document::load_mem(&pdf).unwrap().get_pages().len(), 1);
     }
 
