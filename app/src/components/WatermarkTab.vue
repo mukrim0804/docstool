@@ -197,7 +197,7 @@ const doneItems = computed(() => items.value.filter((i) => i.status === 'done'))
   <div class="grid gap-5 lg:grid-cols-[350px_1fr]">
     <section class="card space-y-4">
       <div>
-        <h2 class="text-base font-bold text-stone-900 dark:text-stone-100">Lindungi Foto &amp; Dokumen</h2>
+        <h2 class="text-base font-bold text-stone-900 dark:text-stone-100">Watermark Picture</h2>
         <p class="mt-0.5 text-xs text-stone-500 dark:text-stone-400">Beri tanda air aman pada foto atau berkas penting tanpa pernah diunggah.</p>
       </div>
 

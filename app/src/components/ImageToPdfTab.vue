@@ -154,7 +154,7 @@ async function rotateAll() {
     <section class="space-y-3.5">
       <DropZone
         label="Pilih foto berkas (ijazah, sertifikat, transkrip…)"
-        hint="Bisa juga dikirim langsung dari tab Kompres Foto atau Watermark"
+        hint="Bisa juga dikirim langsung dari tab Kompres Foto atau Watermark Picture"
         :show-steps="!pages.length"
         :steps="['1. Pilih foto', '2. Urutkan / putar', '3. Buat & unduh PDF']"
         @files="onFiles"

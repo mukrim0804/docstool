@@ -9,7 +9,7 @@ const jobs = ref([])
 const saveHistory = ref(true)
 const LABEL = {
   compress: 'Kompres Foto',
-  watermark: 'Watermark',
+  watermark: 'Watermark Picture',
   img_to_pdf: 'Foto → PDF',
   pdf_merge: 'Gabung PDF',
   pdf_manage: 'Kelola PDF',

@@ -14,7 +14,7 @@ const ui = useUi()
 const staged = useStaged()
 const tabs = [
   { id: 'compress', label: 'Kompres Foto', sub: 'Kecilkan ukuran', comp: CompressTab },
-  { id: 'watermark', label: 'Watermark', sub: 'Tandai dokumen', comp: WatermarkTab },
+  { id: 'watermark', label: 'Watermark Picture', sub: 'Tandai foto & gambar', comp: WatermarkTab },
   { id: 'pdf', label: 'Foto → PDF', sub: 'Susun berkas A4', comp: ImageToPdfTab },
   { id: 'manage', label: 'Kelola PDF', sub: 'Gabung & pisah', comp: ManagePdfTab },
   { id: 'convert', label: 'PDF ↔ Word', sub: 'Ubah format', comp: ConvertDocTab },
