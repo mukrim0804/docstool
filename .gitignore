@@ -1,0 +1,78 @@
+# ==========================================
+# Private, Credentials & Sensitive Config
+# ==========================================
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.jks
+*secret*
+*credential*
+.cpanel.yml
+sftp.json
+.ftpconfig
+ftpconfig.json
+
+# ==========================================
+# Private User / Test Documents (KTP, CV, PDF, Word)
+# ==========================================
+*.pdf
+*.doc
+*.docx
+*.zip
+*.rar
+*.7z
+private/
+scratch/
+tmp/
+temp/
+
+# ==========================================
+# Rust / WASM Build Artifacts
+# ==========================================
+rust-core/target/
+app/src/wasm/
+app-pkg/
+pkg/
+*.wasm
+
+# ==========================================
+# Node / Vite Build Artifacts & Dependencies
+# ==========================================
+node_modules/
+app/dist/
+dist/
+dist-ssr/
+.vite/
+.cache/
+*.tsbuildinfo
+
+# ==========================================
+# Logs & Local Databases
+# ==========================================
+*.log
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+*.db
+*.sqlite
+*.sqlite3
+
+# ==========================================
+# IDE, Editor & OS Files
+# ==========================================
+.vscode/
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+desktop.ini

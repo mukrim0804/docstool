@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#0f766e" />
+    <meta name="description" content="LocalDoc: kecilkan foto, beri watermark KTP, susun PDF A4, kelola PDF, dan konversi PDF ↔ Word 100% lokal di browser. Tanpa upload." />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+    <title>LocalDoc — Olah Foto &amp; PDF 100% Lokal</title>
+    <script>
+      // apply theme before paint
+      try {
+        const t = JSON.parse(localStorage.getItem('localdoc-theme') || '"system"')
+        const dark = t === 'dark' || (t === 'system' && matchMedia('(prefers-color-scheme: dark)').matches)
+        document.documentElement.classList.toggle('dark', dark)
+      } catch (e) {}
+    </script>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

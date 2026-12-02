@@ -1,0 +1,11 @@
+{
+  "name": "LocalDoc",
+  "short_name": "LocalDoc",
+  "description": "Kecilkan foto, beri watermark KTP, ubah foto & Word ke PDF, dan kelola PDF 100% lokal di perangkat Anda.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f8f7f4",
+  "theme_color": "#0f766e",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}
