@@ -3,7 +3,9 @@ import { ref, onMounted } from 'vue'
 import { wasm } from '../lib/wasmClient'
 import { db, uid } from '../lib/db'
 import { useUi } from '../stores/app'
+import { useI18n } from '../i18n'
 
+const { locale, t } = useI18n()
 const ui = useUi()
 const running = ref(false)
 const iterations = ref(5)
@@ -191,7 +193,7 @@ async function run() {
     await db.put('benchmark_runs', res)
     history.value = [res, ...history.value].slice(0, 5)
   } catch (e) {
-    ui.toast('Benchmark gagal: ' + e.message, 'error')
+    ui.toast(t('benchmark.failed', { msg: e.message }), 'error')
   } finally {
     running.value = false
   }
@@ -203,18 +205,16 @@ const bar = (v) => Math.min(100, (v / Math.max(last.value.rust_wasm_ms, last.val
   <div class="fixed inset-0 z-50 flex justify-end bg-stone-950/50 backdrop-blur-[1px]" @click.self="ui.benchmarkOpen = false">
     <aside class="h-full w-full max-w-md space-y-4 overflow-y-auto bg-[#F8F7F4] p-5 shadow-xl dark:bg-[#141413]">
       <div class="flex items-center justify-between">
-        <h2 class="text-lg font-bold">Uji Kecepatan Mesin</h2>
-        <button class="btn-ghost" @click="ui.benchmarkOpen = false">Tutup</button>
+        <h2 class="text-lg font-bold">{{ t('benchmark.title') }}</h2>
+        <button class="btn-ghost" @click="ui.benchmarkOpen = false">{{ t('common.close') }}</button>
       </div>
       <p class="text-xs leading-relaxed text-stone-500 dark:text-stone-400">
-        Perbandingan <b>apples-to-apples</b> memakai pipeline 5-pass identik (resize bilinear
-        <code>1600×1200 → 1000×750</code> + 3× Gaussian blur 5-tap + unsharp mask + histogram RGB→HSV + watermark blend)
-        antara <b>Rust WebAssembly</b> (Web Worker, <code>-O3</code>) melawan <b>Pure JavaScript</b>.
+        {{ t('benchmark.desc1') }}<b>{{ t('benchmark.descBold1') }}</b>{{ t('benchmark.desc2') }}<code>1600×1200 → 1000×750</code>{{ t('benchmark.desc3') }}<b>Rust WebAssembly</b>{{ t('benchmark.desc4') }}<code>-O3</code>{{ t('benchmark.desc5') }}<b>Pure JavaScript</b>.
       </p>
       <div class="flex items-center gap-2">
-        <label class="text-sm font-medium">Pengulangan</label>
+        <label class="text-sm font-medium">{{ t('benchmark.iterations') }}</label>
         <select v-model.number="iterations" class="input w-24!"><option :value="3">3×</option><option :value="5">5×</option><option :value="10">10×</option></select>
-        <button class="btn-primary ml-auto" :disabled="running" @click="run">{{ running ? 'Menguji…' : 'Mulai Uji' }}</button>
+        <button class="btn-primary ml-auto" :disabled="running" @click="run">{{ running ? t('benchmark.runningBtn') : t('benchmark.startBtn') }}</button>
       </div>
       <div v-if="last" class="card space-y-3">
         <div>
@@ -226,15 +226,14 @@ const bar = (v) => Math.min(100, (v / Math.max(last.value.rust_wasm_ms, last.val
           <div class="h-3 rounded-full bg-stone-200 dark:bg-stone-800"><div class="h-3 rounded-full bg-amber-500 transition-all" :style="{ width: bar(last.pure_js_ms) }" /></div>
         </div>
         <p class="text-center text-sm">
-          Rust WASM {{ last.speedup_ratio >= 1 ? 'lebih cepat' : 'lebih lambat' }}
-          <b>{{ last.speedup_ratio >= 1 ? last.speedup_ratio + '×' : (1 / last.speedup_ratio).toFixed(2) + '×' }}</b> pada perangkat ini
+          {{ t('benchmark.resultSentencePrefix', { cmp: last.speedup_ratio >= 1 ? t('benchmark.faster') : t('benchmark.slower') }) }}<b>{{ last.speedup_ratio >= 1 ? last.speedup_ratio + '×' : (1 / last.speedup_ratio).toFixed(2) + '×' }}</b>{{ t('benchmark.resultSentenceSuffix') }}
         </p>
       </div>
       <div v-if="history.length">
-        <h3 class="mb-1.5 text-xs font-semibold uppercase tracking-wide text-stone-500">Riwayat uji</h3>
+        <h3 class="mb-1.5 text-xs font-semibold uppercase tracking-wide text-stone-500">{{ t('benchmark.historyTitle') }}</h3>
         <ul class="space-y-1.5 text-xs">
           <li v-for="h in history" :key="h.id" class="flex justify-between rounded-xl border border-stone-200 bg-white px-3 py-2 dark:border-stone-800 dark:bg-[#1C1B19]">
-            <span>{{ new Date(h.created_at).toLocaleTimeString('id-ID') }} · {{ h.iterations }}×</span>
+            <span>{{ new Date(h.created_at).toLocaleTimeString(locale === 'en' ? 'en-US' : 'id-ID') }} · {{ h.iterations }}×</span>
             <span>Rust {{ h.rust_wasm_ms }} ms · JS {{ h.pure_js_ms }} ms</span>
           </li>
         </ul>
