@@ -9,11 +9,20 @@
     <link rel="icon" href="./icon.svg" type="image/svg+xml" />
     <title>LocalDoc — Olah Foto &amp; PDF 100% Lokal</title>
     <script>
-      // apply theme before paint
+      // apply theme and initial html lang before paint (without modifying URL/cookie; localeSync handles persistence)
       try {
         const t = JSON.parse(localStorage.getItem('localdoc-theme') || '"system"')
         const dark = t === 'dark' || (t === 'system' && matchMedia('(prefers-color-scheme: dark)').matches)
         document.documentElement.classList.toggle('dark', dark)
+      } catch (e) {}
+      try {
+        const q = new URLSearchParams(location.search).get('lang')
+        const ck = (document.cookie.match(/(?:^|;\s*)mukrim_lang=([^;]+)/) || [])[1]
+        const ls = localStorage.getItem('mukrim_lang')
+        const pick = (v) => (v && (v.toLowerCase() === 'en' || v.toLowerCase() === 'id') ? v.toLowerCase() : null)
+        const lang = pick(q) || pick(ck ? decodeURIComponent(ck) : '') || pick(ls) || 'id'
+        document.documentElement.lang = lang
+        if (lang === 'en') document.title = 'LocalDoc — Local Photo & PDF Toolkit (100% Private)'
       } catch (e) {}
     </script>
   </head>
