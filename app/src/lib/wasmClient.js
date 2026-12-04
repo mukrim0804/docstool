@@ -1,6 +1,7 @@
 // Promise-based RPC client for the WASM Web Worker with automatic Canvas fallback for compression.
 import WasmWorker from './worker.js?worker'
 import { canvasToBlob, getDeviceLimits, loadDrawable, makeCanvas } from './files'
+import { t } from '../i18n'
 
 const POOL_SIZE = Math.max(1, Math.min(getDeviceLimits().concurrency, (navigator.hardwareConcurrency || 2) - 1))
 let pool = []
@@ -18,7 +19,7 @@ function spawn() {
     m.ok ? p.resolve(m) : p.reject(new Error(m.error))
   }
   w.onerror = (e) => {
-    const msg = e?.message || 'WASM worker gagal dijalankan'
+    const msg = e?.message || t('common.workerStartError')
     for (const [id, p] of pending.entries()) {
       if (p.worker === w) {
         pending.delete(id)
@@ -33,7 +34,7 @@ function spawn() {
 
 function call(op, payload, transfer = []) {
   if (typeof WebAssembly === 'undefined' || typeof Worker === 'undefined') {
-    return Promise.reject(new Error('WebAssembly atau Web Worker tidak didukung di browser ini'))
+    return Promise.reject(new Error(t('common.wasmUnsupported')))
   }
   while (pool.length < POOL_SIZE) pool.push(spawn())
   const id = nextId++
@@ -48,7 +49,7 @@ const copy = (buf) => buf.slice(0)
 
 function isWasmFailure(err) {
   const m = String(err?.message || err || '').toLowerCase()
-  return /wasm|webassembly|worker|fetch|instantiate|compile|memory|tidak didukung/.test(m)
+  return /wasm|webassembly|worker|fetch|instantiate|compile|memory|tidak didukung|not supported/.test(m)
 }
 
 /** Browser Canvas + toBlob fallback if WASM cannot initialize on older browsers/devices. */
