@@ -8,7 +8,9 @@ import { extractPageLayout } from '../lib/pdfLayout'
 import { useProgress } from '../lib/useProgress'
 import { useUi } from '../stores/app'
 import { baseName, canvasToBlob, download, fmtBytes, isDocx, isPdf, parseRanges } from '../lib/files'
+import { useI18n } from '../i18n'
 
+const { t } = useI18n()
 const ui = useUi()
 const mode = ref('pdf2word') // pdf2word | word2pdf | pdf2img
 const busy = ref(false)
@@ -22,7 +24,7 @@ async function openPdfJs(buffer) {
   return { doc, OPS: pdfjs.OPS }
 }
 
-// ======================= 1. PDF -> GAMBAR =======================
+// ======================= 1. PDF -> IMAGES =======================
 const imgPdf = ref(null)
 const imgFormat = ref('jpeg')
 const imgQuality = ref(88)
@@ -38,11 +40,11 @@ function clearRendered() {
 
 async function onImgPdf(list) {
   const f = list.find(isPdf)
-  if (!f) return ui.toast('Pilih berkas PDF', 'error')
+  if (!f) return ui.toast(t('common.selectPdfOnly'), 'error')
   const buffer = await f.arrayBuffer()
   try {
     const meta = (await wasm.inspectPdf(buffer)).meta
-    if (meta.is_encrypted) return ui.toast('PDF dilindungi kata sandi — buka proteksinya dulu', 'error')
+    if (meta.is_encrypted) return ui.toast(t('common.pdfEncrypted'), 'error')
     clearRendered()
     imgPdf.value = { name: f.name, size: f.size, buffer, count: meta.page_count }
   } catch (e) {
@@ -55,14 +57,14 @@ async function convertPdfToImages() {
   let pages = Array.from({ length: imgPdf.value.count }, (_, i) => i + 1)
   if (imgRange.value.trim()) {
     const parsed = parseRanges(imgRange.value, imgPdf.value.count)
-    if (!parsed || !parsed.length) return ui.toast('Format rentang tidak valid. Contoh: 1-3, 5', 'error')
+    if (!parsed || !parsed.length) return ui.toast(t('common.invalidRange'), 'error')
     pages = parsed
   }
 
   clearRendered()
   busy.value = true
   const t0 = performance.now()
-  prog.start(`Memuat PDF (${pages.length} halaman)…`)
+  prog.start(t('convert.imgProgLoad', { count: pages.length }))
 
   try {
     const { doc } = await openPdfJs(imgPdf.value.buffer)
@@ -73,7 +75,7 @@ async function convertPdfToImages() {
 
     for (let idx = 0; idx < pages.length; idx++) {
       const pn = pages[idx]
-      prog.set(5 + ((idx + 0.3) / pages.length) * 90, `Mengubah halaman ${pn} (${idx + 1}/${pages.length})…`)
+      prog.set(5 + ((idx + 0.3) / pages.length) * 90, t('convert.imgProgPage', { page: pn, cur: idx + 1, total: pages.length }))
       const page = await doc.getPage(pn)
       const vp = page.getViewport({ scale })
       const c = document.createElement('canvas')
@@ -98,48 +100,48 @@ async function convertPdfToImages() {
         ext,
       })
       page.cleanup()
-      prog.set(5 + ((idx + 1) / pages.length) * 90, `Halaman ${pn} selesai (${idx + 1}/${pages.length})`)
+      prog.set(5 + ((idx + 1) / pages.length) * 90, t('convert.imgProgPageDone', { page: pn, cur: idx + 1, total: pages.length }))
     }
     doc.destroy()
 
     const total = Math.round(performance.now() - t0)
-    prog.finish(`Selesai! ${rendered.value.length} gambar siap diunduh`)
-    ui.toast(`${rendered.value.length} halaman PDF diubah ke ${ext.toUpperCase()} dalam ${total} ms`, 'success')
+    prog.finish(t('convert.imgProgDone', { count: rendered.value.length }))
+    ui.toast(t('convert.imgToastDone', { count: rendered.value.length, ext: ext.toUpperCase(), ms: total }), 'success')
     logJob(
       { module_type: 'pdf_to_img', file_count: rendered.value.length, total_input_bytes: imgPdf.value.size, total_output_bytes: totalOut, saved_percent: 0, duration_ms: total },
       [{ file_extension: ext, input_bytes: imgPdf.value.size, output_bytes: totalOut, page_count: rendered.value.length, exif_stripped: true, duration_ms: total }],
     )
   } catch (e) {
     prog.reset()
-    ui.toast('Gagal konversi PDF ke gambar: ' + e.message, 'error')
+    ui.toast(t('convert.imgFailed', { msg: e.message }), 'error')
   } finally {
     busy.value = false
   }
 }
 
 function downloadOneImg(it) {
-  download(it.blob, `${baseName(imgPdf.value.name)}-hal-${String(it.page).padStart(2, '0')}.${it.ext}`)
+  download(it.blob, `${baseName(imgPdf.value.name)}-page-${String(it.page).padStart(2, '0')}.${it.ext}`)
 }
 
 async function downloadAllImgsZip() {
   if (!rendered.value.length) return
   busy.value = true
-  prog.start('Menyiapkan arsip .ZIP…', 88)
+  prog.start(t('common.zipPreparing'), 88)
   try {
-    const names = rendered.value.map((r) => `${baseName(imgPdf.value.name)}-hal-${String(r.page).padStart(2, '0')}.${r.ext}`)
+    const names = rendered.value.map((r) => `${baseName(imgPdf.value.name)}-page-${String(r.page).padStart(2, '0')}.${r.ext}`)
     const buffers = await Promise.all(rendered.value.map((r) => r.blob.arrayBuffer()))
     const z = await wasm.zip(names, buffers)
-    download(z.bytes, `${baseName(imgPdf.value.name)}-gambar.zip`, 'application/zip')
-    prog.finish('ZIP siap diunduh!')
+    download(z.bytes, `${baseName(imgPdf.value.name)}-${t('convert.imgZipSuffix')}.zip`, 'application/zip')
+    prog.finish(t('common.zipReady'))
   } catch (e) {
     prog.reset()
-    ui.toast('Gagal membuat ZIP: ' + e.message, 'error')
+    ui.toast(t('common.zipFailed', { msg: e.message }), 'error')
   } finally {
     busy.value = false
   }
 }
 
-// ======================= 2. PDF -> WORD (.DOCX) PRESISI LAYOUT =======================
+// ======================= 2. PDF -> WORD (.DOCX) LAYOUT PRECISION =======================
 const wordPdf = ref(null)
 const includeScanImages = ref(true)
 const includeFigures = ref(true)
@@ -165,11 +167,11 @@ function hasVisualContent(ctx, w, h) {
 
 async function onWordPdf(list) {
   const f = list.find(isPdf)
-  if (!f) return ui.toast('Pilih berkas PDF', 'error')
+  if (!f) return ui.toast(t('common.selectPdfOnly'), 'error')
   const buffer = await f.arrayBuffer()
   try {
     const meta = (await wasm.inspectPdf(buffer)).meta
-    if (meta.is_encrypted) return ui.toast('PDF dilindungi kata sandi — buka proteksinya dulu', 'error')
+    if (meta.is_encrypted) return ui.toast(t('common.pdfEncrypted'), 'error')
     clearFigureUrls()
     wordPdf.value = { name: f.name, size: f.size, buffer, count: meta.page_count }
     wordResult.value = null
@@ -184,7 +186,7 @@ async function convertPdfToWord() {
   busy.value = true
   wordResult.value = null
   const t0 = performance.now()
-  prog.start('Membaca tata letak, tabel & gambar halaman PDF…')
+  prog.start(t('convert.wordProgStart'))
 
   try {
     const { doc, OPS } = await openPdfJs(wordPdf.value.buffer)
@@ -198,7 +200,7 @@ async function convertPdfToWord() {
     let figureCount = 0
 
     for (let n = 1; n <= count; n++) {
-      prog.set(5 + ((n - 0.5) / count) * 75, `Menganalisis halaman ${n}/${count}…`)
+      prog.set(5 + ((n - 0.5) / count) * 75, t('convert.wordProgAnalyze', { cur: n, total: count }))
       const page = await doc.getPage(n)
       const layout = await extractPageLayout(page, OPS)
 
@@ -298,11 +300,11 @@ async function convertPdfToWord() {
         }
       }
       page.cleanup()
-      prog.set(5 + (n / count) * 75, `Halaman ${n}/${count} selesai dianalisis`)
+      prog.set(5 + (n / count) * 75, t('convert.wordProgAnalyzed', { cur: n, total: count }))
     }
     doc.destroy()
 
-    prog.phase(82, 96, 'Menyusun dokumen Word (.docx) + tabel asli…')
+    prog.phase(82, 96, t('convert.wordProgBuild'))
     const r = await wasm.buildDocx({ pages: pagesForWasm }, imageBuffers)
     const blob = new Blob([r.bytes], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' })
     const outName = `${baseName(wordPdf.value.name)}.docx`
@@ -310,15 +312,15 @@ async function convertPdfToWord() {
 
     const total = Math.round(performance.now() - t0)
     wordResult.value = { pages: count, textPages, scanPages, tableCount, figureCount, size: blob.size, ms: total, blob, outName, previewPages }
-    prog.finish('Dokumen Word (.docx) siap!')
-    ui.toast(`PDF → Word selesai (${count} hlm, ${tableCount} tabel, ${fmtBytes(blob.size)}) dalam ${total} ms`, 'success')
+    prog.finish(t('convert.wordProgDone'))
+    ui.toast(t('convert.wordToastDone', { pages: count, tables: tableCount, size: fmtBytes(blob.size), ms: total }), 'success')
     logJob(
       { module_type: 'pdf_to_word', file_count: 1, total_input_bytes: wordPdf.value.size, total_output_bytes: blob.size, saved_percent: 0, duration_ms: total },
       [{ file_extension: 'docx', input_bytes: wordPdf.value.size, output_bytes: blob.size, page_count: count, exif_stripped: true, duration_ms: total }],
     )
   } catch (e) {
     prog.reset()
-    ui.toast('Gagal konversi PDF ke Word: ' + e.message, 'error')
+    ui.toast(t('convert.wordFailed', { msg: e.message }), 'error')
   } finally {
     busy.value = false
   }
@@ -342,11 +344,11 @@ const docxResult = ref(null)
 
 async function onDocxFile(list) {
   const f = list.find(isDocx)
-  if (!f) return ui.toast('Pilih berkas Word berformat .docx (bukan .doc lama)', 'error')
+  if (!f) return ui.toast(t('convert.w2pSelectDocx'), 'error')
   busy.value = true
   docxHtml.value = ''
   docxResult.value = null
-  prog.start('Membaca pratinjau dokumen Word…', 85)
+  prog.start(t('convert.w2pProgRead'), 85)
   try {
     const buffer = await f.arrayBuffer()
     docxFile.value = { name: f.name, size: f.size, buffer }
@@ -354,10 +356,10 @@ async function onDocxFile(list) {
     const res = await mammoth.convertToHtml({ arrayBuffer: buffer.slice(0) })
     docxHtml.value = res.value
     docxWarnings.value = (res.messages || []).filter((m) => m.type === 'warning').length
-    prog.finish('Pratinjau dokumen siap')
+    prog.finish(t('convert.w2pProgReadDone'))
   } catch (e) {
     prog.reset()
-    ui.toast('Gagal membaca .docx: ' + e.message, 'error')
+    ui.toast(t('convert.w2pReadFailed', { msg: e.message }), 'error')
   } finally {
     busy.value = false
   }
@@ -367,7 +369,7 @@ async function convertWordToPdfWasm() {
   if (!docxFile.value) return
   busy.value = true
   const t0 = performance.now()
-  prog.start('Mengubah Word ke PDF…', 90)
+  prog.start(t('convert.w2pProgConvert'), 90)
   try {
     const r = await wasm.docxToPdf(docxFile.value.buffer, { page_size: docxPageSize.value, margin_mm: docxMargin.value })
     const blob = new Blob([r.bytes], { type: 'application/pdf' })
@@ -375,15 +377,15 @@ async function convertWordToPdfWasm() {
     download(blob, `${baseName(docxFile.value.name)}.pdf`)
     const total = Math.round(performance.now() - t0)
     docxResult.value = { pages: info.page_count, size: blob.size, ms: total }
-    prog.finish('PDF selesai dibuat!')
-    ui.toast(`Word → PDF selesai (${info.page_count} hlm, ${fmtBytes(blob.size)}) dalam ${total} ms`, 'success')
+    prog.finish(t('convert.w2pProgDone'))
+    ui.toast(t('convert.w2pToastDone', { pages: info.page_count, size: fmtBytes(blob.size), ms: total }), 'success')
     logJob(
       { module_type: 'word_to_pdf', file_count: 1, total_input_bytes: docxFile.value.size, total_output_bytes: blob.size, saved_percent: 0, duration_ms: total },
       [{ file_extension: 'pdf', input_bytes: docxFile.value.size, output_bytes: blob.size, page_count: info.page_count, exif_stripped: true, duration_ms: total }],
     )
   } catch (e) {
     prog.reset()
-    ui.toast('Gagal konversi Word ke PDF: ' + e.message, 'error')
+    ui.toast(t('convert.w2pFailed', { msg: e.message }), 'error')
   } finally {
     busy.value = false
   }
@@ -427,48 +429,48 @@ onBeforeUnmount(() => {
 <template>
   <div class="space-y-4">
     <div class="flex flex-wrap gap-2">
-      <button class="chip" :class="mode === 'pdf2word' ? 'chip-on' : 'chip-off'" @click="mode = 'pdf2word'">PDF → Word (.docx)</button>
-      <button class="chip" :class="mode === 'word2pdf' ? 'chip-on' : 'chip-off'" @click="mode = 'word2pdf'">Word (.docx) → PDF</button>
-      <button class="chip" :class="mode === 'pdf2img' ? 'chip-on' : 'chip-off'" @click="mode = 'pdf2img'">PDF → Gambar (JPG/PNG)</button>
+      <button class="chip" :class="mode === 'pdf2word' ? 'chip-on' : 'chip-off'" @click="mode = 'pdf2word'">{{ t('convert.modePdf2Word') }}</button>
+      <button class="chip" :class="mode === 'word2pdf' ? 'chip-on' : 'chip-off'" @click="mode = 'word2pdf'">{{ t('convert.modeWord2Pdf') }}</button>
+      <button class="chip" :class="mode === 'pdf2img' ? 'chip-on' : 'chip-off'" @click="mode = 'pdf2img'">{{ t('convert.modePdf2Img') }}</button>
     </div>
 
     <ProgressBar :active="prog.active.value" :percent="prog.percent.value" :label="prog.label.value" :done="prog.done.value" />
 
-    <!-- ==================== 1. PDF -> GAMBAR ==================== -->
+    <!-- ==================== 1. PDF -> IMAGES ==================== -->
     <section v-show="mode === 'pdf2img'" class="grid gap-5 lg:grid-cols-[330px_1fr]">
       <div class="card space-y-4">
         <div>
-          <h2 class="text-base font-bold text-stone-900 dark:text-stone-100">Ubah PDF ke Gambar</h2>
-          <p class="mt-0.5 text-xs text-stone-500 dark:text-stone-400">Simpan halaman PDF menjadi JPG atau PNG yang tajam.</p>
+          <h2 class="text-base font-bold text-stone-900 dark:text-stone-100">{{ t('convert.imgTitle') }}</h2>
+          <p class="mt-0.5 text-xs text-stone-500 dark:text-stone-400">{{ t('convert.imgSubtitle') }}</p>
         </div>
         <div>
-          <label class="label">Format gambar</label>
+          <label class="label">{{ t('convert.imgFormatLabel') }}</label>
           <div class="flex gap-1.5">
-            <button class="chip" :class="imgFormat === 'jpeg' ? 'chip-on' : 'chip-off'" @click="imgFormat = 'jpeg'">JPG (ringan)</button>
-            <button class="chip" :class="imgFormat === 'png' ? 'chip-on' : 'chip-off'" @click="imgFormat = 'png'">PNG (tajam)</button>
+            <button class="chip" :class="imgFormat === 'jpeg' ? 'chip-on' : 'chip-off'" @click="imgFormat = 'jpeg'">{{ t('convert.imgJpg') }}</button>
+            <button class="chip" :class="imgFormat === 'png' ? 'chip-on' : 'chip-off'" @click="imgFormat = 'png'">{{ t('convert.imgPng') }}</button>
           </div>
         </div>
         <div v-if="imgFormat === 'jpeg'">
-          <label class="label">Kualitas JPG: {{ imgQuality }}%</label>
+          <label class="label">{{ t('convert.imgQualityLabel', { q: imgQuality }) }}</label>
           <input v-model.number="imgQuality" type="range" min="50" max="98" class="w-full accent-teal-700" />
         </div>
         <div>
-          <label class="label">Ketajaman (DPI)</label>
+          <label class="label">{{ t('convert.imgDpiLabel') }}</label>
           <select v-model.number="imgDpi" class="input">
-            <option :value="96">Ringan (96 DPI)</option>
-            <option :value="150">Standar (150 DPI — Disarankan)</option>
-            <option :value="220">Tajam (220 DPI)</option>
+            <option :value="96">{{ t('convert.dpi96') }}</option>
+            <option :value="150">{{ t('convert.dpi150') }}</option>
+            <option :value="220">{{ t('convert.dpi220') }}</option>
           </select>
         </div>
         <div>
-          <label class="label">Halaman tertentu (opsional)</label>
-          <input v-model="imgRange" class="input" placeholder="Kosong = semua (mis. 1-3, 5)" />
+          <label class="label">{{ t('convert.imgRangeLabel') }}</label>
+          <input v-model="imgRange" class="input" :placeholder="t('convert.imgRangePlaceholder')" />
         </div>
         <button class="btn-primary w-full" :disabled="!imgPdf || busy" @click="convertPdfToImages">
-          {{ busy ? 'Mengonversi…' : 'Ubah ke Gambar' }}
+          {{ busy ? t('convert.convertingBtn') : t('convert.convertImgBtn') }}
         </button>
         <button v-if="rendered.length" class="btn-ghost w-full" :disabled="busy" @click="downloadAllImgsZip">
-          Unduh Semua ({{ rendered.length }} file .ZIP)
+          {{ t('convert.downloadAllImgZip', { count: rendered.length }) }}
         </button>
       </div>
 
@@ -476,10 +478,10 @@ onBeforeUnmount(() => {
         <DropZone
           accept="application/pdf,.pdf"
           :multiple="false"
-          :label="imgPdf ? `${imgPdf.name} (${imgPdf.count} halaman · ${fmtBytes(imgPdf.size)})` : 'Pilih 1 file PDF untuk diubah ke gambar'"
-          hint="Klik gambar hasil untuk memperbesar sebelum mengunduh"
+          :label="imgPdf ? t('convert.imgDropLoaded', { name: imgPdf.name, count: imgPdf.count, size: fmtBytes(imgPdf.size) }) : t('convert.imgDropEmpty')"
+          :hint="t('convert.imgDropHint')"
           :show-steps="!imgPdf"
-          :steps="['1. Pilih PDF', '2. Pilih JPG/PNG', '3. Unduh satuan / ZIP']"
+          :steps="[t('convert.imgStep1'), t('convert.imgStep2'), t('convert.imgStep3')]"
           @files="onImgPdf"
         />
 
@@ -487,42 +489,44 @@ onBeforeUnmount(() => {
           <li v-for="r in rendered" :key="r.id" class="card p-2.5!">
             <div class="relative cursor-zoom-in" @click="zoomImg = r">
               <img :src="r.url" class="aspect-3/4 w-full rounded-xl bg-stone-100 object-contain dark:bg-stone-800" alt="" />
-              <span class="absolute left-1.5 top-1.5 rounded-lg bg-teal-700 px-2 py-0.5 text-xs font-bold text-white">hal. {{ r.page }}</span>
+              <span class="absolute left-1.5 top-1.5 rounded-lg bg-teal-700 px-2 py-0.5 text-xs font-bold text-white">{{ t('common.pageShort') }} {{ r.page }}</span>
             </div>
             <p class="mt-1.5 text-xs text-stone-500">{{ r.width }}×{{ r.height }} · {{ fmtBytes(r.size) }}</p>
-            <button class="btn-ghost mt-1.5 w-full min-h-0! py-1.5! text-xs!" @click="downloadOneImg(r)">Unduh {{ r.ext.toUpperCase() }}</button>
+            <button class="btn-ghost mt-1.5 w-full min-h-0! py-1.5! text-xs!" @click="downloadOneImg(r)">{{ t('convert.downloadExt', { ext: r.ext.toUpperCase() }) }}</button>
           </li>
         </ul>
       </div>
     </section>
 
-    <!-- ==================== 2. PDF -> WORD PRESISI LAYOUT ==================== -->
+    <!-- ==================== 2. PDF -> WORD LAYOUT PRECISION ==================== -->
     <section v-show="mode === 'pdf2word'" class="grid gap-5 lg:grid-cols-[340px_1fr]">
       <div class="card space-y-4">
         <div>
-          <h2 class="text-base font-bold text-stone-900 dark:text-stone-100">Ubah PDF ke Word (.docx)</h2>
-          <p class="mt-0.5 text-xs text-stone-500 dark:text-stone-400">Mempertahankan tata letak, perataan, garis pemisah, dan gaya huruf.</p>
+          <h2 class="text-base font-bold text-stone-900 dark:text-stone-100">{{ t('convert.wordTitle') }}</h2>
+          <p class="mt-0.5 text-xs text-stone-500 dark:text-stone-400">{{ t('convert.wordSubtitle') }}</p>
         </div>
         <p class="soft-note">
-          Cocok untuk CV, jurnal, makalah, dan laporan. Mempertahankan <b>tabel Word asli</b>, gambar/grafik di dalam halaman, perataan, garis pemisah, tab tanggal rata kanan, bold/italic, dan indentasi.
+          {{ t('convert.wordNoteBefore') }}<b>{{ t('convert.wordNoteBold') }}</b>{{ t('convert.wordNoteAfter') }}
         </p>
         <label class="flex items-start gap-2 text-xs text-stone-600 dark:text-stone-300">
           <input v-model="includeFigures" type="checkbox" class="mt-0.5 accent-teal-700" />
-          <span>Ekstrak gambar &amp; grafik yang ada di halaman PDF</span>
+          <span>{{ t('convert.extractFigures') }}</span>
         </label>
         <label class="flex items-start gap-2 text-xs text-stone-600 dark:text-stone-300">
           <input v-model="includeScanImages" type="checkbox" class="mt-0.5 accent-teal-700" />
-          <span>Sisipkan gambar halaman otomatis bila halaman berupa scan foto</span>
+          <span>{{ t('convert.includeScans') }}</span>
         </label>
         <button class="btn-primary w-full" :disabled="!wordPdf || busy" @click="convertPdfToWord">
-          {{ busy ? 'Menyusun .docx…' : 'Ubah ke Word (.docx)' }}
+          {{ busy ? t('convert.wordBuildingBtn') : t('convert.wordConvertBtn') }}
         </button>
         <button v-if="wordResult" class="btn-ghost w-full" @click="download(wordResult.blob, wordResult.outName)">
-          Unduh Ulang {{ wordResult.outName }}
+          {{ t('convert.wordRedownload', { name: wordResult.outName }) }}
         </button>
         <div v-if="wordResult" class="rounded-xl bg-stone-100 p-3 text-xs text-stone-700 dark:bg-stone-800 dark:text-stone-200">
-          <p class="font-semibold">Selesai ({{ fmtBytes(wordResult.size) }} · {{ wordResult.ms }} ms)</p>
-          <p>{{ wordResult.textPages }} hlm teks<span v-if="wordResult.tableCount"> · {{ wordResult.tableCount }} tabel</span><span v-if="wordResult.figureCount"> · {{ wordResult.figureCount }} gambar</span><span v-if="wordResult.scanPages"> · {{ wordResult.scanPages }} hlm scan</span>.</p>
+          <p class="font-semibold">{{ t('convert.wordResultDone', { size: fmtBytes(wordResult.size), ms: wordResult.ms }) }}</p>
+          <p>
+            {{ t('convert.wordTextPages', { count: wordResult.textPages }) }}<span v-if="wordResult.tableCount"> · {{ t('convert.wordTables', { count: wordResult.tableCount }) }}</span><span v-if="wordResult.figureCount"> · {{ t('convert.wordFigures', { count: wordResult.figureCount }) }}</span><span v-if="wordResult.scanPages"> · {{ t('convert.wordScans', { count: wordResult.scanPages }) }}</span>.
+          </p>
         </div>
       </div>
 
@@ -530,17 +534,17 @@ onBeforeUnmount(() => {
         <DropZone
           accept="application/pdf,.pdf"
           :multiple="false"
-          :label="wordPdf ? `${wordPdf.name} (${wordPdf.count} halaman · ${fmtBytes(wordPdf.size)})` : 'Pilih 1 file PDF untuk diubah ke Word (.docx)'"
-          hint="Diproses 100% di perangkat Anda tanpa upload"
+          :label="wordPdf ? t('convert.imgDropLoaded', { name: wordPdf.name, count: wordPdf.count, size: fmtBytes(wordPdf.size) }) : t('convert.wordDropEmpty')"
+          :hint="t('convert.wordDropHint')"
           :show-steps="!wordPdf"
-          :steps="['1. Pilih file PDF', '2. Klik Ubah ke Word', '3. Cek pratinjau & buka di Word']"
+          :steps="[t('convert.wordStep1'), t('convert.wordStep2'), t('convert.wordStep3')]"
           @files="onWordPdf"
         />
 
         <div v-if="wordResult?.previewPages?.length" class="card space-y-2.5">
           <div class="flex items-center justify-between text-xs text-stone-500">
-            <span class="font-medium">Pratinjau Layout Hasil Word (.docx)</span>
-            <span>{{ wordResult.previewPages.length }} halaman</span>
+            <span class="font-medium">{{ t('convert.wordPreviewTitle') }}</span>
+            <span>{{ t('convert.wordPreviewPages', { count: wordResult.previewPages.length }) }}</span>
           </div>
           <div class="max-h-135 space-y-4 overflow-y-auto rounded-xl bg-stone-100 p-3 dark:bg-stone-950">
             <div
@@ -568,7 +572,7 @@ onBeforeUnmount(() => {
                 </div>
                 <!-- Inline Figure Preview -->
                 <div v-else-if="blk.kind === 'image' && blk._previewUrl" class="my-3 flex justify-center">
-                  <img :src="blk._previewUrl" class="max-h-72 rounded border border-stone-200" alt="Gambar PDF" />
+                  <img :src="blk._previewUrl" class="max-h-72 rounded border border-stone-200" :alt="t('convert.wordFigureAlt')" />
                 </div>
                 <!-- Paragraph Preview -->
                 <div
@@ -608,7 +612,7 @@ onBeforeUnmount(() => {
                 </div>
               </template>
               <p v-if="!pg.blocks?.length && pg.isScan" class="py-8 text-center text-xs text-stone-400">
-                [Halaman {{ pi + 1 }}: gambar halaman scan disisipkan ke .docx]
+                {{ t('convert.wordScanPlaceholder', { page: pi + 1 }) }}
               </p>
             </div>
           </div>
@@ -620,29 +624,29 @@ onBeforeUnmount(() => {
     <section v-show="mode === 'word2pdf'" class="grid gap-5 lg:grid-cols-[340px_1fr]">
       <div class="card space-y-4">
         <div>
-          <h2 class="text-base font-bold text-stone-900 dark:text-stone-100">Ubah Word (.docx) ke PDF</h2>
-          <p class="mt-0.5 text-xs text-stone-500 dark:text-stone-400">Hasilkan PDF rapi siap kirim dengan teks yang bisa disalin.</p>
+          <h2 class="text-base font-bold text-stone-900 dark:text-stone-100">{{ t('convert.w2pTitle') }}</h2>
+          <p class="mt-0.5 text-xs text-stone-500 dark:text-stone-400">{{ t('convert.w2pSubtitle') }}</p>
         </div>
         <div>
-          <label class="label">Ukuran kertas</label>
+          <label class="label">{{ t('imageToPdf.pageSize') }}</label>
           <select v-model="docxPageSize" class="input">
-            <option value="a4_portrait">A4 Tegak (Portrait)</option>
-            <option value="a4_landscape">A4 Mendatar (Landscape)</option>
-            <option value="f4">F4 / Folio</option>
+            <option value="a4_portrait">{{ t('imageToPdf.sizeA4Portrait') }}</option>
+            <option value="a4_landscape">{{ t('imageToPdf.sizeA4Landscape') }}</option>
+            <option value="f4">{{ t('imageToPdf.sizeF4') }}</option>
           </select>
         </div>
         <div>
-          <label class="label">Batas tepi (margin): {{ docxMargin }} mm</label>
+          <label class="label">{{ t('convert.w2pMarginLabel', { mm: docxMargin }) }}</label>
           <input v-model.number="docxMargin" type="range" min="10" max="30" class="w-full accent-teal-700" />
         </div>
         <button class="btn-primary w-full" :disabled="!docxFile || busy" @click="convertWordToPdfWasm">
-          {{ busy ? 'Mengonversi…' : 'Unduh PDF Langsung' }}
+          {{ busy ? t('convert.convertingBtn') : t('convert.w2pDirectBtn') }}
         </button>
         <button class="btn-ghost w-full" :disabled="!docxHtml || busy" @click="printWordLayoutPdf">
-          Cetak / Simpan PDF (Layout Browser)
+          {{ t('convert.w2pPrintBtn') }}
         </button>
         <div v-if="docxResult" class="soft-note">
-          PDF {{ docxResult.pages }} halaman ({{ fmtBytes(docxResult.size) }}) selesai dalam {{ docxResult.ms }} ms.
+          {{ t('convert.w2pResultNote', { pages: docxResult.pages, size: fmtBytes(docxResult.size), ms: docxResult.ms }) }}
         </div>
       </div>
 
@@ -650,17 +654,17 @@ onBeforeUnmount(() => {
         <DropZone
           accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
           :multiple="false"
-          :label="docxFile ? `${docxFile.name} (${fmtBytes(docxFile.size)})` : 'Pilih 1 file Word (.docx) ke sini'"
-          hint="Pratinjau & konversi 100% di perangkat Anda"
+          :label="docxFile ? `${docxFile.name} (${fmtBytes(docxFile.size)})` : t('convert.w2pDropEmpty')"
+          :hint="t('convert.w2pDropHint')"
           :show-steps="!docxFile"
-          :steps="['1. Pilih file .docx', '2. Cek pratinjau isi', '3. Unduh PDF']"
+          :steps="[t('convert.w2pStep1'), t('convert.w2pStep2'), t('convert.w2pStep3')]"
           @files="onDocxFile"
         />
 
         <div v-if="docxHtml" class="card space-y-2">
           <div class="flex items-center justify-between text-xs text-stone-500">
-            <span class="font-medium">Pratinjau isi dokumen</span>
-            <span v-if="docxWarnings">{{ docxWarnings }} catatan format minor</span>
+            <span class="font-medium">{{ t('convert.w2pPreviewTitle') }}</span>
+            <span v-if="docxWarnings">{{ t('convert.w2pMinorWarnings', { count: docxWarnings }) }}</span>
           </div>
           <div
             class="docx-preview max-h-120 overflow-y-auto rounded-xl border border-stone-200 bg-white p-6 text-sm leading-relaxed text-stone-800"
@@ -670,14 +674,14 @@ onBeforeUnmount(() => {
       </div>
     </section>
 
-    <!-- Lightbox zoom gambar PDF -->
+    <!-- PDF image zoom lightbox -->
     <div v-if="zoomImg" class="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/75 p-4" @click.self="zoomImg = null">
       <div class="max-h-[90vh] w-full max-w-3xl overflow-auto rounded-2xl bg-white p-4 dark:bg-[#1C1B19]">
         <div class="mb-2 flex items-center justify-between">
-          <p class="text-sm font-semibold">Halaman {{ zoomImg.page }} · {{ zoomImg.width }}×{{ zoomImg.height }} · {{ fmtBytes(zoomImg.size) }}</p>
+          <p class="text-sm font-semibold">{{ t('convert.zoomHeader', { page: zoomImg.page, w: zoomImg.width, h: zoomImg.height, size: fmtBytes(zoomImg.size) }) }}</p>
           <div class="flex gap-2">
-            <button class="btn-primary min-h-0! py-1.5! text-xs!" @click="downloadOneImg(zoomImg)">Unduh</button>
-            <button class="btn-ghost min-h-0! py-1.5! text-xs!" @click="zoomImg = null">Tutup</button>
+            <button class="btn-primary min-h-0! py-1.5! text-xs!" @click="downloadOneImg(zoomImg)">{{ t('common.download') }}</button>
+            <button class="btn-ghost min-h-0! py-1.5! text-xs!" @click="zoomImg = null">{{ t('common.close') }}</button>
           </div>
         </div>
         <img :src="zoomImg.url" class="mx-auto max-h-[75vh] rounded-xl" alt="" />
