@@ -9,31 +9,54 @@ import { wasm } from '../lib/wasmClient'
 import { db, logJob, uid } from '../lib/db'
 import { useStaged, useUi } from '../stores/app'
 import { baseName, download, extFor, fmtBytes, getDeviceLimits, isImage, mimeFor, saved, todayId, toJpegIfNeeded } from '../lib/files'
+import { messages, useI18n } from '../i18n'
 
+const { locale, t } = useI18n()
 const ui = useUi()
 const staged = useStaged()
 const { items, running, progress, add, remove, clear, runAll } = useBatch()
 const prog = useProgress()
 const limits = getDeviceLimits()
 
-const SYSTEM_PRESETS = [
-  { id: 'sys-doc', name: 'Verifikasi Lamaran', text: 'KHUSUS VERIFIKASI LAMARAN KERJA', append_date: true, pattern: 'diagonal_repeat', angle: -30, opacity: 38, font_size: 26, color: '#dc2626', spacing: 52 },
-  { id: 'sys-bank', name: 'Verifikasi Bank/Fintech', text: 'HANYA UNTUK VERIFIKASI BANK', append_date: true, pattern: 'bottom', angle: 0, opacity: 45, font_size: 24, color: '#dc2626', spacing: 50 },
-  { id: 'sys-copy', name: 'Hak Cipta Produk', text: 'HAK CIPTA TOKO ANDA', append_date: false, pattern: 'center', angle: -20, opacity: 30, font_size: 42, color: '#ffffff', spacing: 60 },
-]
+const systemPresets = computed(() => [
+  { id: 'sys-doc', name: t('watermark.presetDocName'), text: t('watermark.presetDocText'), append_date: true, pattern: 'diagonal_repeat', angle: -30, opacity: 38, font_size: 26, color: '#dc2626', spacing: 52 },
+  { id: 'sys-bank', name: t('watermark.presetBankName'), text: t('watermark.presetBankText'), append_date: true, pattern: 'bottom', angle: 0, opacity: 45, font_size: 24, color: '#dc2626', spacing: 50 },
+  { id: 'sys-copy', name: t('watermark.presetCopyName'), text: t('watermark.presetCopyText'), append_date: false, pattern: 'center', angle: -20, opacity: 30, font_size: 42, color: '#ffffff', spacing: 60 },
+])
 const custom = ref([])
-const f = ref({ ...SYSTEM_PRESETS[0] })
+const f = ref({ ...systemPresets.value[0] })
 const showAdvanced = ref(false)
 const combo = ref(true)
 const comboKb = ref(200)
 const presetName = ref('')
 
-const colors = [
-  ['Merah', '#dc2626'],
-  ['Putih', '#ffffff'],
-  ['Abu Gelap', '#334155'],
-  ['Teal', '#0f766e'],
-]
+// If user hasn't customized the default watermark text, update it cleanly when switching ID/EN.
+watch(locale, (nextLoc, prevLoc) => {
+  const prevDict = messages[prevLoc]?.watermark
+  const nextDict = messages[nextLoc]?.watermark
+  if (!prevDict || !nextDict) return
+  for (const key of ['presetDocText', 'presetBankText', 'presetCopyText']) {
+    if (f.value.text === prevDict[key]) {
+      f.value.text = nextDict[key]
+      break
+    }
+  }
+})
+
+const colors = computed(() => [
+  [t('watermark.colorRed'), '#dc2626'],
+  [t('watermark.colorWhite'), '#ffffff'],
+  [t('watermark.colorDarkSlate'), '#334155'],
+  [t('watermark.colorTeal'), '#0f766e'],
+])
+
+const positions = computed(() => [
+  ['diagonal_repeat', t('watermark.posDiagonal')],
+  ['top', t('watermark.posTop')],
+  ['bottom', t('watermark.posBottom')],
+  ['center', t('watermark.posCenter')],
+  ['corner', t('watermark.posCorner')],
+])
 
 const finalText = computed(() => (f.value.append_date ? `${f.value.text} • ${todayId()}` : f.value.text))
 const wmOpts = computed(() => ({
@@ -56,12 +79,12 @@ function applyPreset(p) {
 }
 async function savePreset() {
   const name = presetName.value.trim()
-  if (!name) return ui.toast('Beri nama preset dulu', 'error')
+  if (!name) return ui.toast(t('common.presetNameRequired'), 'error')
   const p = { ...f.value, id: uid(), name, created_at: Date.now() }
   await db.put('watermark_presets', p)
   custom.value.push(p)
   presetName.value = ''
-  ui.toast('Preset disimpan di perangkat ini', 'success')
+  ui.toast(t('common.presetSaved'), 'success')
 }
 async function removePreset(p) {
   await db.del('watermark_presets', p.id)
@@ -70,13 +93,21 @@ async function removePreset(p) {
 
 function onFiles(files) {
   const ok = files.filter(isImage)
-  if (ok.length < files.length) ui.toast(`${files.length - ok.length} berkas dilewati (bukan JPG/PNG/WebP)`, 'error')
+  if (ok.length < files.length) ui.toast(t('common.skippedNotImage', { count: files.length - ok.length }), 'error')
   const room = limits.maxFiles - items.value.length
   let list = ok.slice(0, Math.max(0, room))
-  if (ok.length > room) ui.toast(`Maksimal ${limits.maxFiles} file per batch${limits.isMobile ? ' (mode hemat memori HP)' : ''}`, 'error')
+  if (ok.length > room) {
+    ui.toast(
+      t('common.maxFilesBatch', {
+        max: limits.maxFiles,
+        mobile: limits.isMobile ? t('common.mobileMemoryMode') : '',
+      }),
+      'error',
+    )
+  }
   const maxBytes = limits.maxMb * 1024 * 1024
   const big = list.filter((x) => x.size > maxBytes)
-  if (big.length) ui.toast(`${big.length} file > ${limits.maxMb} MB dilewati agar memori perangkat aman`, 'error')
+  if (big.length) ui.toast(t('common.skippedTooLarge', { count: big.length, mb: limits.maxMb }), 'error')
   list = list.filter((x) => x.size <= maxBytes)
   add(list)
 }
@@ -152,9 +183,9 @@ async function processOne(it) {
 async function start() {
   const t0 = performance.now()
   const tot = items.value.length
-  prog.start(`Memberi watermark pada ${tot} foto…`, tot === 1 ? 88 : 15)
+  prog.start(t('watermark.progStart', { count: tot }), tot === 1 ? 88 : 15)
   await runAll(processOne, limits.concurrency, (doneCount, all) => {
-    prog.set(Math.max(5, Math.round((doneCount / Math.max(1, all)) * 98)), `Watermark ${doneCount}/${all} foto…`)
+    prog.set(Math.max(5, Math.round((doneCount / Math.max(1, all)) * 98)), t('watermark.progStep', { done: doneCount, total: all }))
   })
   const done = items.value.filter((i) => i.status === 'done')
   if (!done.length) {
@@ -164,8 +195,8 @@ async function start() {
   const inB = done.reduce((s, i) => s + i.origSize, 0)
   const outB = done.reduce((s, i) => s + i.result.size, 0)
   const total = Math.round(performance.now() - t0)
-  prog.finish(`Selesai! ${done.length} foto terlindungi`)
-  ui.toast(`Watermark selesai lokal (${total} ms) · ${fmtBytes(inB)} → ${fmtBytes(outB)}`, 'success')
+  prog.finish(t('watermark.progDone', { count: done.length }))
+  ui.toast(t('watermark.toastDone', { ms: total, inB: fmtBytes(inB), outB: fmtBytes(outB) }), 'success')
   logJob(
     { module_type: 'watermark', file_count: done.length, total_input_bytes: inB, total_output_bytes: outB, saved_percent: saved(inB, outB), duration_ms: total },
     done.map((i) => ({ file_extension: extFor(i.result.format), input_bytes: i.origSize, output_bytes: i.result.size, final_quality: i.result.quality, exif_stripped: true, duration_ms: i.result.ms })),
@@ -175,19 +206,19 @@ const outName = (it) => `${baseName(it.name)}-watermark.${extFor(it.result.forma
 const downloadOne = (it) => download(it.result.blob, outName(it))
 async function downloadZip() {
   const done = items.value.filter((i) => i.status === 'done')
-  prog.start(`Menyiapkan ZIP (${done.length} foto)…`, 88)
+  prog.start(t('common.zipPreparingCount', { count: done.length }), 88)
   try {
     const r = await wasm.zip(done.map(outName), await Promise.all(done.map((i) => i.result.blob.arrayBuffer())))
-    download(r.bytes, 'foto-watermark.zip', 'application/zip')
-    prog.finish('ZIP siap diunduh!')
+    download(r.bytes, t('watermark.zipFilename'), 'application/zip')
+    prog.finish(t('common.zipReady'))
   } catch (e) {
     prog.reset()
-    ui.toast('Gagal membuat ZIP: ' + e.message, 'error')
+    ui.toast(t('common.zipFailed', { msg: e.message }), 'error')
   }
 }
 function toPdf(list) {
   staged.add(list.map((i) => ({ name: outName(i), blob: i.result.blob })))
-  ui.toast(`${list.length} foto dikirim ke tab Foto → PDF`, 'success')
+  ui.toast(t('common.sentToPdf', { count: list.length }), 'success')
   ui.tab = 'pdf'
 }
 const doneItems = computed(() => items.value.filter((i) => i.status === 'done'))
@@ -197,60 +228,60 @@ const doneItems = computed(() => items.value.filter((i) => i.status === 'done'))
   <div class="grid gap-5 lg:grid-cols-[350px_1fr]">
     <section class="card space-y-4">
       <div>
-        <h2 class="text-base font-bold text-stone-900 dark:text-stone-100">Watermark Picture</h2>
-        <p class="mt-0.5 text-xs text-stone-500 dark:text-stone-400">Beri tanda air aman pada foto atau berkas penting tanpa pernah diunggah.</p>
+        <h2 class="text-base font-bold text-stone-900 dark:text-stone-100">{{ t('watermark.title') }}</h2>
+        <p class="mt-0.5 text-xs text-stone-500 dark:text-stone-400">{{ t('watermark.subtitle') }}</p>
       </div>
 
       <div>
-        <label class="label">Pilih template cepat</label>
+        <label class="label">{{ t('watermark.quickTemplates') }}</label>
         <div class="flex flex-wrap gap-1.5">
-          <button v-for="p in SYSTEM_PRESETS" :key="p.id" class="chip chip-off" @click="applyPreset(p)">{{ p.name }}</button>
+          <button v-for="p in systemPresets" :key="p.id" class="chip chip-off" @click="applyPreset(p)">{{ p.name }}</button>
           <span v-for="p in custom" :key="p.id" class="chip chip-off inline-flex items-center gap-1">
             <button class="cursor-pointer" @click="applyPreset(p)">{{ p.name }}</button>
-            <button class="cursor-pointer text-rose-500" aria-label="Hapus preset" @click="removePreset(p)">×</button>
+            <button class="cursor-pointer text-rose-500" :aria-label="t('common.deletePreset')" @click="removePreset(p)">×</button>
           </span>
         </div>
       </div>
 
       <div>
-        <label class="label">Teks tanda air</label>
+        <label class="label">{{ t('watermark.textLabel') }}</label>
         <input v-model="f.text" class="input" maxlength="80" />
         <label class="mt-2 flex items-center gap-2 text-xs text-stone-600 dark:text-stone-300">
           <input v-model="f.append_date" type="checkbox" class="accent-teal-700" />
-          Tambahkan tanggal hari ini otomatis ({{ todayId() }})
+          {{ t('watermark.appendDate', { date: todayId() }) }}
         </label>
       </div>
 
       <div>
-        <label class="label">Posisi tanda air</label>
+        <label class="label">{{ t('watermark.positionLabel') }}</label>
         <div class="flex flex-wrap gap-1.5">
-          <button v-for="[v, l] in [['diagonal_repeat', 'Diagonal penuh'], ['top', 'Bagian atas'], ['bottom', 'Bagian bawah'], ['center', 'Tengah'], ['corner', 'Sudut']]" :key="v" class="chip" :class="f.pattern === v ? 'chip-on' : 'chip-off'" @click="f.pattern = v">{{ l }}</button>
+          <button v-for="[v, l] in positions" :key="v" class="chip" :class="f.pattern === v ? 'chip-on' : 'chip-off'" @click="f.pattern = v">{{ l }}</button>
         </div>
-        <p class="mt-1.5 text-[11px] text-stone-500 dark:text-stone-400">Tip: pilih posisi yang tidak menutupi teks penting agar dokumen tetap mudah terbaca.</p>
+        <p class="mt-1.5 text-[11px] text-stone-500 dark:text-stone-400">{{ t('watermark.positionTip') }}</p>
       </div>
 
       <label class="flex items-center gap-2 text-xs font-medium text-stone-700 dark:text-stone-300">
         <input v-model="combo" type="checkbox" class="accent-teal-700" />
-        Sekalian kecilkan &lt;
+        {{ t('watermark.comboPrefix') }}
         <select v-model.number="comboKb" class="input w-24! py-1! text-xs!" :disabled="!combo"><option :value="100">100 KB</option><option :value="200">200 KB</option><option :value="500">500 KB</option></select>
-        &amp; hapus GPS
+        {{ t('watermark.comboSuffix') }}
       </label>
 
       <button type="button" class="adv-toggle" @click="showAdvanced = !showAdvanced">
-        <span>Atur gaya, warna &amp; simpan preset</span>
+        <span>{{ t('watermark.advancedToggle') }}</span>
         <span>{{ showAdvanced ? '▴' : '▾' }}</span>
       </button>
 
       <div v-if="showAdvanced" class="space-y-3 rounded-xl border border-stone-200/80 bg-stone-50/50 p-3.5 dark:border-stone-800 dark:bg-stone-900/40">
         <div class="grid grid-cols-2 gap-3">
-          <div><label class="label">Kemiringan: {{ f.angle }}°</label><input v-model.number="f.angle" type="range" min="-45" max="45" class="w-full accent-teal-700" /></div>
-          <div><label class="label">Transparansi: {{ f.opacity }}%</label><input v-model.number="f.opacity" type="range" min="10" max="70" class="w-full accent-teal-700" /></div>
-          <div><label class="label">Ukuran huruf: {{ f.font_size }}</label><input v-model.number="f.font_size" type="range" min="14" max="64" class="w-full accent-teal-700" /></div>
-          <div><label class="label">Jarak pola: {{ f.spacing }}</label><input v-model.number="f.spacing" type="range" min="10" max="160" class="w-full accent-teal-700" /></div>
+          <div><label class="label">{{ t('watermark.angle', { val: f.angle }) }}</label><input v-model.number="f.angle" type="range" min="-45" max="45" class="w-full accent-teal-700" /></div>
+          <div><label class="label">{{ t('watermark.opacity', { val: f.opacity }) }}</label><input v-model.number="f.opacity" type="range" min="10" max="70" class="w-full accent-teal-700" /></div>
+          <div><label class="label">{{ t('watermark.fontSize', { val: f.font_size }) }}</label><input v-model.number="f.font_size" type="range" min="14" max="64" class="w-full accent-teal-700" /></div>
+          <div><label class="label">{{ t('watermark.spacing', { val: f.spacing }) }}</label><input v-model.number="f.spacing" type="range" min="10" max="160" class="w-full accent-teal-700" /></div>
         </div>
 
         <div>
-          <label class="label">Warna teks</label>
+          <label class="label">{{ t('watermark.textColor') }}</label>
           <div class="flex items-center gap-2">
             <button v-for="[n, c] in colors" :key="c" class="h-7 w-7 cursor-pointer rounded-full border-2" :class="f.color === c ? 'border-teal-600 ring-2 ring-teal-600/30' : 'border-stone-300'" :style="{ background: c }" :title="n" @click="f.color = c" />
             <input v-model="f.color" type="color" class="h-7 w-9 cursor-pointer rounded" />
@@ -258,45 +289,45 @@ const doneItems = computed(() => items.value.filter((i) => i.status === 'done'))
         </div>
 
         <div class="flex gap-2 border-t border-stone-200 pt-3 dark:border-stone-800">
-          <input v-model="presetName" class="input" placeholder="Simpan template saya" maxlength="40" />
-          <button class="btn-ghost shrink-0" @click="savePreset">Simpan</button>
+          <input v-model="presetName" class="input" :placeholder="t('watermark.saveTemplatePlaceholder')" maxlength="40" />
+          <button class="btn-ghost shrink-0" @click="savePreset">{{ t('common.save') }}</button>
         </div>
       </div>
     </section>
 
     <section class="space-y-3.5">
       <DropZone
-        :label="`Pilih foto atau dokumen (maks ${limits.maxFiles} foto, ${limits.maxMb} MB/foto)`"
-        hint="100% diproses di perangkat Anda — tidak pernah keluar ke internet"
+        :label="t('watermark.dropLabel', { maxFiles: limits.maxFiles, maxMb: limits.maxMb })"
+        :hint="t('watermark.dropHint')"
         :show-steps="!items.length"
-        :steps="['1. Pilih foto / berkas', '2. Cek pratinjau langsung', '3. Unduh atau kirim ke PDF']"
+        :steps="[t('watermark.step1'), t('watermark.step2'), t('watermark.step3')]"
         @files="onFiles"
       />
 
       <div v-if="first" class="card">
         <div class="mb-2 flex items-center justify-between text-xs text-stone-500">
-          <span>Pratinjau langsung · klik gambar untuk perbesar</span>
-          <span v-if="previewing">memperbarui…</span><span v-else-if="previewMs">{{ previewMs }} ms</span>
+          <span>{{ t('watermark.livePreview') }}</span>
+          <span v-if="previewing">{{ t('watermark.updating') }}</span><span v-else-if="previewMs">{{ previewMs }} ms</span>
         </div>
-        <img v-if="previewUrl" :src="previewUrl" class="mx-auto max-h-100 cursor-zoom-in rounded-xl" alt="Pratinjau watermark" @click="zoomPreview = true" />
-        <div v-else class="py-10 text-center text-sm text-stone-400">Menyiapkan pratinjau…</div>
+        <img v-if="previewUrl" :src="previewUrl" class="mx-auto max-h-100 cursor-zoom-in rounded-xl" :alt="t('watermark.previewAlt')" @click="zoomPreview = true" />
+        <div v-else class="py-10 text-center text-sm text-stone-400">{{ t('watermark.preparingPreview') }}</div>
       </div>
 
       <div v-if="zoomPreview && previewUrl" class="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/75 p-4" @click.self="zoomPreview = false">
         <div class="max-h-[90vh] w-full max-w-4xl overflow-auto rounded-2xl bg-white p-4 dark:bg-[#1C1B19]">
           <div class="mb-2 flex items-center justify-between">
-            <p class="text-sm font-semibold">Pratinjau Watermark ({{ first?.name }})</p>
-            <button class="btn-ghost" @click="zoomPreview = false">Tutup</button>
+            <p class="text-sm font-semibold">{{ t('watermark.zoomTitle', { name: first?.name }) }}</p>
+            <button class="btn-ghost" @click="zoomPreview = false">{{ t('common.close') }}</button>
           </div>
           <img :src="previewUrl" class="mx-auto max-h-[76vh] rounded-xl" alt="" />
         </div>
       </div>
 
       <div v-if="items.length" class="flex flex-wrap items-center gap-2">
-        <button class="btn-primary" :disabled="running" @click="start">{{ running ? `Memproses ${progress.done}/${progress.total}…` : `Terapkan ke ${items.length} Foto` }}</button>
-        <button v-if="doneItems.length" class="btn-ghost" @click="downloadZip">Unduh Semua (.ZIP)</button>
-        <button v-if="doneItems.length" class="btn-ghost" @click="toPdf(doneItems)">Gabung ke Foto → PDF</button>
-        <button class="btn-danger" :disabled="running" @click="clear">Bersihkan</button>
+        <button class="btn-primary" :disabled="running" @click="start">{{ running ? t('compress.processingBtn', { done: progress.done, total: progress.total }) : t('watermark.applyBtn', { count: items.length }) }}</button>
+        <button v-if="doneItems.length" class="btn-ghost" @click="downloadZip">{{ t('common.downloadAllZip') }}</button>
+        <button v-if="doneItems.length" class="btn-ghost" @click="toPdf(doneItems)">{{ t('common.sendToPdf') }}</button>
+        <button class="btn-danger" :disabled="running" @click="clear">{{ t('common.clear') }}</button>
       </div>
       <ProgressBar :active="prog.active.value" :percent="prog.percent.value" :label="prog.label.value" :done="prog.done.value" />
       <ResultList :items="items" @remove="remove" @download="downloadOne" @to-pdf="(it) => toPdf([it])" />
