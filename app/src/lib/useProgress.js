@@ -1,4 +1,5 @@
 import { ref, onBeforeUnmount } from 'vue'
+import { t } from '../i18n'
 
 /**
  * Smooth 1% -> 100% animated progress controller.
@@ -22,7 +23,7 @@ export function useProgress() {
   }
 
   /** Start from 1% and optionally creep toward `autoCap`% until real updates or finish(). */
-  function start(text = 'Memproses…', autoCap = 0) {
+  function start(text = t('common.processing'), autoCap = 0) {
     clearTimers()
     active.value = true
     done.value = false
@@ -60,7 +61,7 @@ export function useProgress() {
   }
 
   /** Snap to 100%, hold briefly so user sees completion, then hide. */
-  function finish(text = 'Selesai!') {
+  function finish(text = t('common.done')) {
     clearTimers()
     percent.value = 100
     done.value = true
