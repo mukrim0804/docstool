@@ -1,4 +1,7 @@
 <script setup>
+import { useI18n } from '../i18n'
+
+const { t } = useI18n()
 defineProps({
   active: Boolean,
   percent: { type: Number, default: 0 },
@@ -25,7 +28,7 @@ defineProps({
       aria-valuemax="100"
     >
       <div class="mb-2 flex items-center justify-between gap-2 text-xs font-medium">
-        <span class="truncate text-stone-700 dark:text-stone-200">{{ label || 'Memproses…' }}</span>
+        <span class="truncate text-stone-700 dark:text-stone-200">{{ label || t('common.processing') }}</span>
         <span
           class="shrink-0 tabular-nums font-bold"
           :class="done ? 'text-emerald-600 dark:text-emerald-400' : 'text-teal-700 dark:text-teal-400'"
