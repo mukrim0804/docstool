@@ -1,3 +1,5 @@
+import { t } from '../i18n'
+
 export function fmtBytes(n) {
   if (!Number.isFinite(n)) return '-'
   if (n < 1024) return `${n} B`
@@ -67,7 +69,7 @@ export function makeCanvas(w, h) {
 export function canvasToBlob(canvas, type = 'image/jpeg', quality = 0.92) {
   if (typeof canvas.convertToBlob === 'function') return canvas.convertToBlob({ type, quality })
   return new Promise((resolve, reject) => {
-    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Gagal mengonversi kanvas'))), type, quality)
+    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error(t('common.canvasError')))), type, quality)
   })
 }
 
@@ -87,7 +89,7 @@ export async function loadDrawable(blob) {
     const img = await new Promise((res, rej) => {
       const el = new Image()
       el.onload = () => res(el)
-      el.onerror = () => rej(new Error('Gambar tidak dapat dibaca'))
+      el.onerror = () => rej(new Error(t('common.imageReadError')))
       el.src = url
     })
     return { source: img, width: img.naturalWidth, height: img.naturalHeight, close: () => URL.revokeObjectURL(url) }
