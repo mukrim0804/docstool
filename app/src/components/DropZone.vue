@@ -1,16 +1,25 @@
 <script setup>
-import { ref } from 'vue'
+import { ref, computed } from 'vue'
+import { useI18n } from '../i18n'
+
+const { t } = useI18n()
 const props = defineProps({
   accept: { type: String, default: 'image/*' },
   multiple: { type: Boolean, default: true },
-  label: { type: String, default: 'Tarik & lepas berkas di sini' },
-  hint: { type: String, default: 'atau klik untuk memilih dari perangkat Anda' },
+  label: { type: String, default: '' },
+  hint: { type: String, default: '' },
   showSteps: { type: Boolean, default: false },
-  steps: { type: Array, default: () => ['1. Pilih berkas', '2. Atur cepat', '3. Unduh langsung'] },
+  steps: { type: Array, default: null },
 })
 const emit = defineEmits(['files'])
 const input = ref(null)
 const over = ref(false)
+
+const resolvedLabel = computed(() => props.label || t('dropzone.defaultLabel'))
+const resolvedHint = computed(() => props.hint || t('dropzone.defaultHint'))
+const resolvedSteps = computed(
+  () => props.steps ?? [t('dropzone.defaultStep1'), t('dropzone.defaultStep2'), t('dropzone.defaultStep3')],
+)
 
 function pick(list) {
   const files = [...list]
@@ -43,13 +52,13 @@ function onChange(e) {
         <path stroke-linecap="round" stroke-linejoin="round" d="M12 16V4m0 0-4 4m4-4 4 4M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
       </svg>
     </div>
-    <p class="text-sm font-semibold text-stone-800 dark:text-stone-100">{{ label }}</p>
-    <p class="mt-1 text-xs text-stone-500 dark:text-stone-400">{{ hint }}</p>
+    <p class="text-sm font-semibold text-stone-800 dark:text-stone-100">{{ resolvedLabel }}</p>
+    <p class="mt-1 text-xs text-stone-500 dark:text-stone-400">{{ resolvedHint }}</p>
 
-    <div v-if="showSteps && steps.length" class="mt-4 flex flex-wrap items-center justify-center gap-2 text-[11px] text-stone-500 dark:text-stone-400">
-      <template v-for="(s, i) in steps" :key="i">
+    <div v-if="showSteps && resolvedSteps.length" class="mt-4 flex flex-wrap items-center justify-center gap-2 text-[11px] text-stone-500 dark:text-stone-400">
+      <template v-for="(s, i) in resolvedSteps" :key="i">
         <span class="rounded-full bg-stone-100 px-2.5 py-1 font-medium dark:bg-stone-800">{{ s }}</span>
-        <span v-if="i < steps.length - 1" class="text-stone-300 dark:text-stone-600">→</span>
+        <span v-if="i < resolvedSteps.length - 1" class="text-stone-300 dark:text-stone-600">→</span>
       </template>
     </div>
 
