@@ -20,6 +20,29 @@ LocalDoc is a 100% client-side, offline-ready toolkit for compressing photos to 
 - **Hardened Multi-Stage Docker Image:** Compiles Rust WASM (`rust:1-slim`) → typechecks & builds the Vite bundle (`node:22-alpine`) → serves static files from non-root `nginxinc/nginx-unprivileged:1.27-alpine` on port `8080` with explicit `application/wasm` / `.mjs` MIME types, immutable asset caching, and a `/healthz` endpoint.
 - **Automated CI (`.github/workflows/ci.yml`):** Runs `cargo test`, `cargo clippy --all-targets -- -D warnings`, `wasm-pack build`, `vue-tsc --noEmit`, `vite build`, and a full 3-stage Docker build + runtime endpoint smoke test.
 
+## Architecture & Trade-offs
+
+All document and image processing executes inside browser memory with zero network upload; only static assets are fetched from the host.
+
+```mermaid
+flowchart LR
+    subgraph Browser["Client Browser (Zero Network Upload)"]
+        Input["Browser File Input"] --> UI["Vue 3 / TypeScript UI"]
+        UI -->|"Transferable ArrayBuffer"| Worker["Dedicated Web Worker (worker.ts)"]
+        Worker --> Wasm["Rust/WASM Core (localdoc_core.wasm)"]
+        Wasm -->|"Processed bytes"| Worker
+        Worker --> UI
+        UI -.->|"PDF render & fallback"| Fallback["pdf.js / Canvas Fallback"]
+        Fallback -.-> UI
+        UI --> Download["Local Blob Download"]
+        UI -->|"Presets & anonymous stats"| IDB["IndexedDB (LocalDocDB)"]
+    end
+```
+
+- **Why Rust/WASM in a Web Worker over server-side processing:** Running `localdoc_core.wasm` inside a dedicated Web Worker pool (`worker.ts`) eliminates upload latency, backend compute costs, and privacy exposure for sensitive files while keeping the Vue UI responsive via `Transferable` `ArrayBuffer` passing. The trade-off is bounded browser RAM and an initial `.wasm` payload, mitigated with LTO, `wasm-opt -O3`, and PWA precaching.
+- **Why hybrid Rust/WASM + pdf.js/Canvas fallback for PDF rendering:** `lopdf` handles structural PDF assembly, merging, splitting, and reordering with a compact binary, whereas `pdfjs-dist` provides mature page rasterization, thumbnails, and layout extraction without bundling a heavy Rust rendering engine. An automatic Canvas fallback in `wasmClient.ts` preserves compression if WASM fails to initialize, trading minor dual-path coordination for broad device resilience.
+- **Why non-root read-only Nginx Docker container with explicit `application/wasm` MIME:** Serving static artifacts from `nginxinc/nginx-unprivileged:1.27-alpine` with `read_only: true`, `no-new-privileges:true`, and tmpfs scratch mounts minimizes attack surface. Explicit `application/wasm` MIME mapping (with `X-Content-Type-Options: nosniff` and gzip) guarantees `WebAssembly.instantiateStreaming` works reliably across hosts, trading server-side rendering for a hardened, stateless static container.
+
 ## Project Structure
 
 ```text
