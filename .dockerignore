@@ -1,0 +1,10 @@
+.git/
+.github/
+app/node_modules/
+app/dist/
+app/src/wasm/
+rust-core/target/
+*.zip
+.env
+.env.*
+!.env.docker.example
