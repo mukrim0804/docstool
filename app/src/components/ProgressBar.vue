@@ -1,13 +1,20 @@
-<script setup>
+<script setup lang="ts">
 import { useI18n } from '../i18n'
 
 const { t } = useI18n()
-defineProps({
-  active: Boolean,
-  percent: { type: Number, default: 0 },
-  label: { type: String, default: '' },
-  done: Boolean,
-})
+withDefaults(
+  defineProps<{
+    active: boolean
+    percent?: number
+    label?: string
+    done?: boolean
+  }>(),
+  {
+    percent: 0,
+    label: '',
+    done: false,
+  },
+)
 </script>
 
 <template>

@@ -1,13 +1,20 @@
-<script setup>
+<script setup lang="ts">
 import { ref } from 'vue'
 import { fmtBytes, sizeDelta } from '../lib/files'
 import BeforeAfterSlider from './BeforeAfterSlider.vue'
 import { useI18n } from '../i18n'
+import type { BatchItem, ProcessResult } from '../types/localdoc'
 
 const { t } = useI18n()
-defineProps({ items: Array })
-const emit = defineEmits(['remove', 'download', 'to-pdf'])
-const compare = ref(null)
+defineProps<{
+  items: BatchItem<ProcessResult>[]
+}>()
+const emit = defineEmits<{
+  remove: [id: string]
+  download: [item: BatchItem<ProcessResult>]
+  'to-pdf': [item: BatchItem<ProcessResult>]
+}>()
+const compare = ref<BatchItem<ProcessResult> | null>(null)
 </script>
 
 <template>
@@ -23,7 +30,7 @@ const compare = ref(null)
         <p v-if="it.status === 'queued'" class="text-xs text-stone-500">{{ t('resultList.queued', { size: fmtBytes(it.origSize) }) }}</p>
         <p v-else-if="it.status === 'working'" class="text-xs font-medium text-teal-700 dark:text-teal-400">{{ t('resultList.working') }}</p>
         <p v-else-if="it.status === 'error'" class="text-xs text-rose-600">{{ it.error }}</p>
-        <div v-else class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-stone-500 dark:text-stone-400">
+        <div v-else-if="it.result" class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-stone-500 dark:text-stone-400">
           <span>{{ fmtBytes(it.origSize) }} → <b class="text-stone-900 dark:text-stone-100">{{ fmtBytes(it.result.size) }}</b></span>
           <span
             v-if="sizeDelta(it.origSize, it.result.size).smaller"
@@ -55,7 +62,7 @@ const compare = ref(null)
       </div>
     </li>
 
-    <div v-if="compare" class="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/75 p-4" @click.self="compare = null">
+    <div v-if="compare && compare.result" class="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/75 p-4" @click.self="compare = null">
       <div class="w-full max-w-3xl rounded-2xl bg-white p-4 dark:bg-[#1C1B19]">
         <div class="mb-2.5 flex items-center justify-between">
           <p class="truncate text-sm font-semibold">{{ compare.name }}</p>

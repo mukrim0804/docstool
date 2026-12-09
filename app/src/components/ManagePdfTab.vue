@@ -1,4 +1,4 @@
-<script setup>
+<script setup lang="ts">
 import { ref, computed, onBeforeUnmount } from 'vue'
 import DropZone from './DropZone.vue'
 import ProgressBar from './ProgressBar.vue'
@@ -6,46 +6,50 @@ import { wasm } from '../lib/wasmClient'
 import { logJob, uid } from '../lib/db'
 import { useProgress } from '../lib/useProgress'
 import { useUi } from '../stores/app'
-import { baseName, download, fmtBytes, isPdf, parseRanges } from '../lib/files'
+import { baseName, download, errorMessage, fmtBytes, isPdf, parseRanges } from '../lib/files'
 import { useI18n } from '../i18n'
+import type { LoadedPdfDoc, PdfInspectMeta, PdfMergeFile, PdfPageItem, PdfTransformStep } from '../types/localdoc'
 
 const { t } = useI18n()
 const ui = useUi()
-const mode = ref('merge') // merge | pages
-const busy = ref(false)
+const mode = ref<'merge' | 'pages'>('merge')
+const busy = ref<boolean>(false)
 const prog = useProgress()
 
-async function inspect(buffer) {
+async function inspect(buffer: ArrayBuffer): Promise<PdfInspectMeta> {
   const r = await wasm.inspectPdf(buffer)
   return r.meta
 }
-async function renderThumbs(buffer, count, onThumb) {
+async function renderThumbs(buffer: ArrayBuffer, count: number, onThumb: (n: number, url: string) => void): Promise<void> {
   const pdfjs = await import('pdfjs-dist')
   const workerUrl = (await import('pdfjs-dist/build/pdf.worker.min.mjs?url')).default
   pdfjs.GlobalWorkerOptions.workerSrc = workerUrl
-  const doc = await pdfjs.getDocument({ data: new Uint8Array(buffer.slice(0)) }).promise
+  const pdfDoc = await pdfjs.getDocument({ data: new Uint8Array(buffer.slice(0)) }).promise
   for (let n = 1; n <= count; n++) {
-    const page = await doc.getPage(n)
+    const page = await pdfDoc.getPage(n)
     const vp = page.getViewport({ scale: 0.35 })
     const c = document.createElement('canvas')
     c.width = Math.ceil(vp.width)
     c.height = Math.ceil(vp.height)
-    await page.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise
-    onThumb(n, c.toDataURL('image/jpeg', 0.7))
+    const ctx = c.getContext('2d')
+    if (ctx) {
+      await page.render({ canvasContext: ctx, viewport: vp }).promise
+      onThumb(n, c.toDataURL('image/jpeg', 0.7))
+    }
     page.cleanup()
   }
-  doc.destroy()
+  await pdfDoc.destroy()
 }
-const dragFrom = ref(-1)
-const dragOver = ref(-1)
-function reorder(list, to) {
+const dragFrom = ref<number>(-1)
+const dragOver = ref<number>(-1)
+function reorder<T>(list: T[], to: number): void {
   const from = dragFrom.value
   dragFrom.value = dragOver.value = -1
   if (from < 0 || from === to) return
   const [x] = list.splice(from, 1)
   list.splice(to, 0, x)
 }
-function moveItem(list, i, d) {
+function moveItem<T>(list: T[], i: number, d: number): void {
   const j = i + d
   if (j < 0 || j >= list.length) return
   const [x] = list.splice(i, 1)
@@ -53,8 +57,8 @@ function moveItem(list, i, d) {
 }
 
 // ---------- MERGE ----------
-const files = ref([])
-async function onMergeFiles(list) {
+const files = ref<PdfMergeFile[]>([])
+async function onMergeFiles(list: File[]): Promise<void> {
   const pdfs = list.filter(isPdf)
   if (pdfs.length < list.length) ui.toast(t('managePdf.onlyPdfAccepted'), 'error')
   for (const f of pdfs) {
@@ -62,48 +66,52 @@ async function onMergeFiles(list) {
       ui.toast(t('managePdf.max15Pdfs'), 'error')
       break
     }
-    const item = { id: uid(), name: f.name, size: f.size, buffer: await f.arrayBuffer(), pages: 0, error: '' }
+    const item: PdfMergeFile = { id: uid(), name: f.name, size: f.size, buffer: await f.arrayBuffer(), pages: 0, error: '' }
     try {
       const meta = await inspect(item.buffer)
       if (meta.is_encrypted) item.error = t('common.pdfEncrypted')
       else item.pages = meta.page_count
     } catch (e) {
-      item.error = e.message
+      item.error = errorMessage(e)
     }
     files.value.push(item)
   }
 }
-const mergeOk = computed(() => files.value.length >= 2 && files.value.every((f) => !f.error))
-async function merge() {
+const mergeOk = computed<boolean>(() => files.value.length >= 2 && files.value.every((f) => !f.error))
+async function merge(): Promise<void> {
   busy.value = true
   const t0 = performance.now()
   prog.start(t('managePdf.progMerging', { count: files.value.length }), 92)
   try {
     const r = await wasm.mergePdfs(files.value.map((f) => f.buffer.slice(0)))
-    const blob = new Blob([r.bytes], { type: 'application/pdf' })
+    const blob = new Blob([r.bytes.slice()], { type: 'application/pdf' })
     download(blob, t('managePdf.mergedFilename'))
     const total = Math.round(performance.now() - t0)
     const inB = files.value.reduce((s, f) => s + f.size, 0)
     const totalPages = files.value.reduce((s, f) => s + f.pages, 0)
     prog.finish(t('managePdf.progMerged', { count: files.value.length }))
     ui.toast(t('managePdf.toastMerged', { count: files.value.length, pages: totalPages, size: fmtBytes(blob.size), ms: total }), 'success')
-    logJob({ module_type: 'pdf_merge', file_count: files.value.length, total_input_bytes: inB, total_output_bytes: blob.size, saved_percent: 0, duration_ms: total }, [{ file_extension: 'pdf', input_bytes: inB, output_bytes: blob.size, page_count: totalPages, exif_stripped: false, duration_ms: r.ms }])
+    void logJob(
+      { module_type: 'pdf_merge', file_count: files.value.length, total_input_bytes: inB, total_output_bytes: blob.size, saved_percent: 0, duration_ms: total },
+      [{ file_extension: 'pdf', input_bytes: inB, output_bytes: blob.size, page_count: totalPages, exif_stripped: false, duration_ms: r.ms }],
+    )
   } catch (e) {
     prog.reset()
-    ui.toast(e.message, 'error')
+    ui.toast(errorMessage(e), 'error')
   } finally {
     busy.value = false
   }
 }
 
 // ---------- PAGES ----------
-const doc = ref(null)
-const pages = ref([])
-const rangeText = ref('')
-const loadingThumbs = ref(false)
-const zoomPage = ref(null)
+const doc = ref<LoadedPdfDoc | null>(null)
+const pages = ref<PdfPageItem[]>([])
+const rangeText = ref<string>('')
+const loadingThumbs = ref<boolean>(false)
+const zoomPage = ref<{ src: number; rotate: number; url: string } | null>(null)
 
-async function openZoom(p) {
+async function openZoom(p: PdfPageItem): Promise<void> {
+  if (!doc.value) return
   zoomPage.value = { src: p.src, rotate: p.rotate, url: p.thumb }
   try {
     const pdfjs = await import('pdfjs-dist')
@@ -115,31 +123,41 @@ async function openZoom(p) {
     const c = document.createElement('canvas')
     c.width = Math.ceil(vp.width)
     c.height = Math.ceil(vp.height)
-    await page.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise
-    if (zoomPage.value?.src === p.src) zoomPage.value.url = c.toDataURL('image/jpeg', 0.88)
+    const ctx = c.getContext('2d')
+    if (ctx) {
+      await page.render({ canvasContext: ctx, viewport: vp }).promise
+      if (zoomPage.value?.src === p.src) zoomPage.value.url = c.toDataURL('image/jpeg', 0.88)
+    }
     page.cleanup()
-    d.destroy()
+    await d.destroy()
   } catch {}
 }
-function rotateAll(deg) {
+function rotateAll(deg: number): void {
   pages.value.forEach((p) => (p.rotate = (p.rotate + deg + 360) % 360))
 }
 
-async function onPagesFile(list) {
+async function onPagesFile(list: File[]): Promise<void> {
   const f = list.find(isPdf)
-  if (!f) return ui.toast(t('common.selectPdfOnly'), 'error')
+  if (!f) {
+    ui.toast(t('common.selectPdfOnly'), 'error')
+    return
+  }
   const buffer = await f.arrayBuffer()
   try {
     const meta = await inspect(buffer)
-    if (meta.is_encrypted) return ui.toast(t('common.pdfEncrypted'), 'error')
+    if (meta.is_encrypted) {
+      ui.toast(t('common.pdfEncrypted'), 'error')
+      return
+    }
     doc.value = { name: f.name, buffer, count: meta.page_count, size: f.size }
-    resetPages()
+    await resetPages()
   } catch (e) {
-    ui.toast(e.message, 'error')
+    ui.toast(errorMessage(e), 'error')
   }
 }
-async function resetPages() {
+async function resetPages(): Promise<void> {
   const d = doc.value
+  if (!d) return
   pages.value = Array.from({ length: d.count }, (_, i) => ({ id: uid(), src: i + 1, rotate: 0, thumb: '' }))
   loadingThumbs.value = true
   try {
@@ -148,58 +166,73 @@ async function resetPages() {
       if (p) p.thumb = url
     })
   } catch (e) {
-    ui.toast(t('managePdf.thumbsFailed', { msg: e.message }), 'error')
+    ui.toast(t('managePdf.thumbsFailed', { msg: errorMessage(e) }), 'error')
   } finally {
     loadingThumbs.value = false
   }
 }
-function rot(p, d) {
+function rot(p: PdfPageItem, d: number): void {
   p.rotate = (p.rotate + d + 360) % 360
 }
-function del(i) {
+function del(i: number): void {
   pages.value.splice(i, 1)
 }
-function keepOnly() {
+function keepOnly(): void {
+  if (!doc.value) return
   const keep = parseRanges(rangeText.value, doc.value.count)
-  if (keep === null || !keep.length) return ui.toast(t('common.invalidRangeLong'), 'error')
+  if (keep === null || !keep.length) {
+    ui.toast(t('common.invalidRangeLong'), 'error')
+    return
+  }
   const kept = pages.value.filter((p) => keep.includes(p.src))
-  if (!kept.length) return ui.toast(t('managePdf.noMatchingPages'), 'error')
+  if (!kept.length) {
+    ui.toast(t('managePdf.noMatchingPages'), 'error')
+    return
+  }
   pages.value = kept
 }
-const plan = () => pages.value.map((p) => ({ page: p.src, rotate: p.rotate }))
+const plan = (): PdfTransformStep[] => pages.value.map((p) => ({ page: p.src, rotate: p.rotate }))
 
-async function exportPdf() {
-  if (!pages.value.length) return ui.toast(t('managePdf.minOnePage'), 'error')
+async function exportPdf(): Promise<void> {
+  if (!doc.value) return
+  if (!pages.value.length) {
+    ui.toast(t('managePdf.minOnePage'), 'error')
+    return
+  }
   busy.value = true
   const t0 = performance.now()
   prog.start(t('managePdf.progExport', { count: pages.value.length }), 92)
   try {
     const r = await wasm.transformPdf(doc.value.buffer, plan())
-    const blob = new Blob([r.bytes], { type: 'application/pdf' })
+    const blob = new Blob([r.bytes.slice()], { type: 'application/pdf' })
     download(blob, `${baseName(doc.value.name)}-edit.pdf`)
     const total = Math.round(performance.now() - t0)
     prog.finish(t('managePdf.progExportDone'))
     ui.toast(t('managePdf.toastExportDone', { count: pages.value.length, size: fmtBytes(blob.size), ms: total }), 'success')
-    logJob({ module_type: 'pdf_manage', file_count: 1, total_input_bytes: doc.value.size, total_output_bytes: blob.size, saved_percent: 0, duration_ms: total }, [{ file_extension: 'pdf', input_bytes: doc.value.size, output_bytes: blob.size, page_count: pages.value.length, exif_stripped: false, duration_ms: r.ms }])
+    void logJob(
+      { module_type: 'pdf_manage', file_count: 1, total_input_bytes: doc.value.size, total_output_bytes: blob.size, saved_percent: 0, duration_ms: total },
+      [{ file_extension: 'pdf', input_bytes: doc.value.size, output_bytes: blob.size, page_count: pages.value.length, exif_stripped: false, duration_ms: r.ms }],
+    )
   } catch (e) {
     prog.reset()
-    ui.toast(e.message, 'error')
+    ui.toast(errorMessage(e), 'error')
   } finally {
     busy.value = false
   }
 }
-async function splitAll() {
+async function splitAll(): Promise<void> {
+  if (!doc.value) return
   busy.value = true
   const t0 = performance.now()
   prog.start(t('managePdf.progSplitStart', { count: pages.value.length }))
   try {
-    const names = []
-    const bufs = []
+    const names: string[] = []
+    const bufs: ArrayBuffer[] = []
     for (const [i, p] of pages.value.entries()) {
       prog.set(5 + ((i + 1) / pages.value.length) * 80, t('managePdf.progSplitStep', { cur: i + 1, total: pages.value.length }))
       const r = await wasm.transformPdf(doc.value.buffer, [{ page: p.src, rotate: p.rotate }])
       names.push(`${baseName(doc.value.name)}-page-${String(i + 1).padStart(2, '0')}.pdf`)
-      bufs.push(r.bytes.buffer)
+      bufs.push(r.bytes.slice().buffer)
     }
     prog.phase(86, 97, t('common.zipPreparing'))
     const z = await wasm.zip(names, bufs)
@@ -207,13 +240,13 @@ async function splitAll() {
     const total = Math.round(performance.now() - t0)
     prog.finish(t('managePdf.progSplitDone', { count: names.length }))
     ui.toast(t('managePdf.toastSplitDone', { count: names.length, size: fmtBytes(z.bytes.byteLength), ms: total }), 'success')
-    logJob(
+    void logJob(
       { module_type: 'pdf_manage', file_count: names.length, total_input_bytes: doc.value.size, total_output_bytes: z.bytes.byteLength, saved_percent: 0, duration_ms: total },
       [{ file_extension: 'zip', input_bytes: doc.value.size, output_bytes: z.bytes.byteLength, page_count: names.length, exif_stripped: false, duration_ms: total }],
     )
   } catch (e) {
     prog.reset()
-    ui.toast(e.message, 'error')
+    ui.toast(errorMessage(e), 'error')
   } finally {
     busy.value = false
   }

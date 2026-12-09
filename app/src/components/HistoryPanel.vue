@@ -1,39 +1,39 @@
-<script setup>
+<script setup lang="ts">
 import { ref, onMounted } from 'vue'
-import { db, clearHistory } from '../lib/db'
+import { db, clearHistory, getSettings, saveSettings } from '../lib/db'
 import { fmtBytes } from '../lib/files'
 import { useUi } from '../stores/app'
 import { useI18n } from '../i18n'
+import type { HistoryEntry, ModuleType } from '../types/localdoc'
 
 const { t } = useI18n()
 const ui = useUi()
-const jobs = ref([])
-const saveHistory = ref(true)
+const jobs = ref<HistoryEntry[]>([])
+const saveHistory = ref<boolean>(true)
 
-function moduleLabel(type) {
+function moduleLabel(type: ModuleType | string): string {
   const key = `history.modules.${type}`
   const label = t(key)
   return label === key ? type : label
 }
 
-async function load() {
+async function load(): Promise<void> {
   jobs.value = (await db.all('processing_jobs')).sort((a, b) => b.created_at - a.created_at)
-  const s = await db.get('app_settings', 'default')
-  saveHistory.value = s ? s.save_local_history !== false : true
+  const s = await getSettings()
+  saveHistory.value = s.save_local_history !== false
 }
 onMounted(load)
 
-async function toggle() {
-  const s = (await db.get('app_settings', 'default')) || { id: 'default' }
-  await db.put('app_settings', { ...s, save_local_history: saveHistory.value, updated_at: Date.now() })
+async function toggle(): Promise<void> {
+  await saveSettings({ save_local_history: saveHistory.value })
 }
-async function wipe() {
+async function wipe(): Promise<void> {
   if (!confirm(t('history.confirmClear'))) return
   await clearHistory()
   jobs.value = []
   ui.toast(t('history.clearedToast'), 'success')
 }
-const totalSaved = () => jobs.value.reduce((s, j) => s + Math.max(0, j.total_input_bytes - j.total_output_bytes), 0)
+const totalSaved = (): number => jobs.value.reduce((s, j) => s + Math.max(0, j.total_input_bytes - j.total_output_bytes), 0)
 </script>
 
 <template>

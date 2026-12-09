@@ -1,23 +1,52 @@
+import type { Locale } from '../types/localdoc'
+
 export const LOCALE_KEY = 'mukrim_lang'
 export const COOKIE_NAME = 'mukrim_lang'
 export const SHARED_DOMAIN = '.mukrim.my.id'
 export const COOKIE_MAX_AGE = 31536000
-export const SUPPORTED_LOCALES = ['id', 'en']
-export const DEFAULT_LOCALE = 'id'
+export const SUPPORTED_LOCALES: readonly Locale[] = ['id', 'en'] as const
+export const DEFAULT_LOCALE: Locale = 'id'
 
-export function normalizeLocale(value) {
-  if (typeof value !== 'string') return null
-  const v = value.trim().toLowerCase()
-  return SUPPORTED_LOCALES.includes(v) ? v : null
+export interface LocaleStorageLike {
+  getItem(key: string): string | null
+  setItem(key: string, value: string): void
 }
 
-export function shouldSetSharedDomain(hostname) {
+export interface LocaleDocumentLike {
+  cookie: string
+}
+
+export interface LocaleWindowLike {
+  location?: {
+    href?: string
+    hostname?: string
+    search?: string
+  }
+  history?: {
+    state: unknown
+    replaceState?: (data: unknown, unused: string, url?: string | URL | null) => void
+  }
+}
+
+export interface LocaleEnv {
+  win: LocaleWindowLike | null
+  doc: LocaleDocumentLike | null
+  storage: LocaleStorageLike | null
+}
+
+export function normalizeLocale(value: unknown): Locale | null {
+  if (typeof value !== 'string') return null
+  const v = value.trim().toLowerCase()
+  return (SUPPORTED_LOCALES as readonly string[]).includes(v) ? (v as Locale) : null
+}
+
+export function shouldSetSharedDomain(hostname: string | null | undefined): boolean {
   if (!hostname) return false
   const host = String(hostname).trim().toLowerCase()
   return host === 'mukrim.my.id' || host.endsWith('.mukrim.my.id')
 }
 
-export function buildLocaleCookieString(locale, hostname = '') {
+export function buildLocaleCookieString(locale: string, hostname = ''): string {
   const valid = normalizeLocale(locale) || DEFAULT_LOCALE
   let str = `${COOKIE_NAME}=${valid}; path=/; max-age=${COOKIE_MAX_AGE}; SameSite=Lax`
   if (shouldSetSharedDomain(hostname)) {
@@ -26,7 +55,7 @@ export function buildLocaleCookieString(locale, hostname = '') {
   return str
 }
 
-export function readQueryLocale(search) {
+export function readQueryLocale(search: string | null | undefined): Locale | null {
   if (!search) return null
   try {
     const params = new URLSearchParams(search)
@@ -36,7 +65,7 @@ export function readQueryLocale(search) {
   }
 }
 
-export function readCookieLocale(cookieString) {
+export function readCookieLocale(cookieString: string | null | undefined): Locale | null {
   if (!cookieString) return null
   const parts = String(cookieString).split(';')
   for (const part of parts) {
@@ -57,7 +86,7 @@ export function readCookieLocale(cookieString) {
   return null
 }
 
-export function readStoredLocale(storage) {
+export function readStoredLocale(storage: LocaleStorageLike | null | undefined): Locale | null {
   if (!storage) return null
   try {
     return normalizeLocale(storage.getItem(LOCALE_KEY))
@@ -66,7 +95,7 @@ export function readStoredLocale(storage) {
   }
 }
 
-export function writeStoredLocale(locale, storage) {
+export function writeStoredLocale(locale: string, storage: LocaleStorageLike | null | undefined): boolean {
   const valid = normalizeLocale(locale)
   if (!valid || !storage) return false
   try {
@@ -77,7 +106,11 @@ export function writeStoredLocale(locale, storage) {
   }
 }
 
-export function writeLocaleCookie(locale, doc, hostname) {
+export function writeLocaleCookie(
+  locale: string,
+  doc: LocaleDocumentLike | null | undefined,
+  hostname?: string,
+): string | null {
   const valid = normalizeLocale(locale)
   if (!valid || !doc) return null
   const cookieStr = buildLocaleCookieString(valid, hostname)
@@ -87,7 +120,7 @@ export function writeLocaleCookie(locale, doc, hostname) {
   return cookieStr
 }
 
-export function stripLangQueryParam(win) {
+export function stripLangQueryParam(win: LocaleWindowLike | null | undefined): boolean {
   if (!win?.location?.href || !win?.history?.replaceState) return false
   try {
     const url = new URL(win.location.href)
@@ -102,10 +135,10 @@ export function stripLangQueryParam(win) {
   }
 }
 
-function getDefaultEnv() {
-  const win = typeof window !== 'undefined' ? window : null
-  const doc = typeof document !== 'undefined' ? document : null
-  let storage = null
+function getDefaultEnv(): LocaleEnv {
+  const win: LocaleWindowLike | null = typeof window !== 'undefined' ? window : null
+  const doc: LocaleDocumentLike | null = typeof document !== 'undefined' ? document : null
+  let storage: LocaleStorageLike | null = null
   try {
     storage = typeof localStorage !== 'undefined' ? localStorage : null
   } catch {
@@ -121,7 +154,7 @@ function getDefaultEnv() {
  * 3) localStorage `mukrim_lang`
  * 4) Default 'id'
  */
-export function resolveInitialLocale(env = getDefaultEnv()) {
+export function resolveInitialLocale(env: LocaleEnv = getDefaultEnv()): Locale {
   const { win, doc, storage } = env
   const hostname = win?.location?.hostname || ''
 
@@ -150,7 +183,7 @@ export function resolveInitialLocale(env = getDefaultEnv()) {
 /**
  * Persist explicit locale switch across cookie + localStorage and strip any ?lang= param.
  */
-export function persistLocale(locale, env = getDefaultEnv()) {
+export function persistLocale(locale: string, env: LocaleEnv = getDefaultEnv()): Locale | null {
   const valid = normalizeLocale(locale)
   if (!valid) return null
   const { win, doc, storage } = env

@@ -344,9 +344,9 @@ fn emit_table(body: &mut String, t: &DocxTable, max_content_w_pt: f32) -> bool {
         if is_hdr_row {
             body.push_str("<w:trPr><w:tblHeader/></w:trPr>");
         }
-        for ci in 0..col_count {
+        for (ci, &width) in widths.iter().enumerate().take(col_count) {
             let cell = row.get(ci);
-            let cw = pt_to_twips(widths[ci]);
+            let cw = pt_to_twips(width);
             let is_hdr = cell.map(|c| c.is_header).unwrap_or(false) || is_hdr_row;
             body.push_str(&format!(r#"<w:tc><w:tcPr><w:tcW w:w="{cw}" w:type="dxa"/><w:vAlign w:val="center"/>"#));
             if is_hdr {
@@ -404,27 +404,33 @@ fn emit_table(body: &mut String, t: &DocxTable, max_content_w_pt: f32) -> bool {
     true
 }
 
+struct ImagePlacement<'a> {
+    w_pt: f32,
+    h_pt: f32,
+    max_w_pt: f32,
+    max_h_pt: f32,
+    align: &'a str,
+}
+
 fn emit_image<'a>(
     body: &mut String,
     media: &mut Vec<(String, String, &'a [u8])>,
     doc_pr_id: &mut u32,
     bytes: &'a [u8],
-    w_pt: f32,
-    h_pt: f32,
-    max_w_pt: f32,
-    max_h_pt: f32,
-    align: &str,
+    placement: ImagePlacement<'_>,
 ) {
     let rid = format!("rIdImg{}", media.len() + 1);
     let fname = format!("page{}.jpeg", media.len() + 1);
     media.push((rid.clone(), fname, bytes));
 
-    let scale = (max_w_pt / w_pt.max(1.0)).min(max_h_pt / h_pt.max(1.0)).min(1.0);
-    let cx = ((w_pt.max(1.0) * scale) as f64 * 12_700.0).round() as u64;
-    let cy = ((h_pt.max(1.0) * scale) as f64 * 12_700.0).round() as u64;
+    let scale = (placement.max_w_pt / placement.w_pt.max(1.0))
+        .min(placement.max_h_pt / placement.h_pt.max(1.0))
+        .min(1.0);
+    let cx = ((placement.w_pt.max(1.0) * scale) as f64 * 12_700.0).round() as u64;
+    let cy = ((placement.h_pt.max(1.0) * scale) as f64 * 12_700.0).round() as u64;
     let pid = *doc_pr_id;
     *doc_pr_id += 1;
-    let jc = match align {
+    let jc = match placement.align {
         "left" => "left",
         "right" => "right",
         _ => "center",
@@ -475,7 +481,19 @@ pub fn build_docx(input: &DocxInput, images: &[Vec<u8>]) -> Result<Vec<u8>, Stri
                     }
                     DocxBlock::Image { image_index, width_pt, height_pt, align } => {
                         if let Some(bytes) = images.get(*image_index) {
-                            emit_image(&mut body, &mut media, &mut doc_pr_id, bytes, *width_pt, *height_pt, max_cw, max_ch * 0.85, align);
+                            emit_image(
+                                &mut body,
+                                &mut media,
+                                &mut doc_pr_id,
+                                bytes,
+                                ImagePlacement {
+                                    w_pt: *width_pt,
+                                    h_pt: *height_pt,
+                                    max_w_pt: max_cw,
+                                    max_h_pt: max_ch * 0.85,
+                                    align,
+                                },
+                            );
                             wrote_any = true;
                         }
                     }
@@ -495,7 +513,19 @@ pub fn build_docx(input: &DocxInput, images: &[Vec<u8>]) -> Result<Vec<u8>, Stri
                 let iw = page.image_width.unwrap_or(1200).max(1) as f32;
                 let ih = page.image_height.unwrap_or(1697).max(1) as f32;
                 let scale = (max_cw / iw).min(max_ch / ih);
-                emit_image(&mut body, &mut media, &mut doc_pr_id, bytes, iw * scale, ih * scale, max_cw, max_ch, "center");
+                emit_image(
+                    &mut body,
+                    &mut media,
+                    &mut doc_pr_id,
+                    bytes,
+                    ImagePlacement {
+                        w_pt: iw * scale,
+                        h_pt: ih * scale,
+                        max_w_pt: max_cw,
+                        max_h_pt: max_ch,
+                        align: "center",
+                    },
+                );
                 wrote_any = true;
             }
         }
@@ -744,7 +774,21 @@ fn extract_tag_attr(xml: &str, tag: &str, attr: &str) -> Option<String> {
     None
 }
 
-fn parse_paragraph(pxml: &str) -> (Vec<ParsedRun>, u8, bool, String, f32, Option<f32>, Option<f32>, bool, bool, bool, Vec<String>) {
+struct ParsedParagraph {
+    runs: Vec<ParsedRun>,
+    heading: u8,
+    bullet: bool,
+    align: String,
+    indent_left_pt: f32,
+    space_before_pt: Option<f32>,
+    space_after_pt: Option<f32>,
+    bottom_border: bool,
+    has_right_tab: bool,
+    page_break: bool,
+    embeds: Vec<String>,
+}
+
+fn parse_paragraph(pxml: &str) -> ParsedParagraph {
     let mut heading = 0u8;
     let mut bullet = false;
     let mut align = "left".to_string();
@@ -875,7 +919,19 @@ fn parse_paragraph(pxml: &str) -> (Vec<ParsedRun>, u8, bool, String, f32, Option
         rest = &slice[rlen..];
     }
 
-    (runs, heading, bullet, align, indent_left_pt, space_before_pt, space_after_pt, bottom_border, has_right_tab, page_break, embeds)
+    ParsedParagraph {
+        runs,
+        heading,
+        bullet,
+        align,
+        indent_left_pt,
+        space_before_pt,
+        space_after_pt,
+        bottom_border,
+        has_right_tab,
+        page_break,
+        embeds,
+    }
 }
 
 fn parse_table(tbl_xml: &str) -> Vec<Vec<String>> {
@@ -900,8 +956,8 @@ fn parse_table(tbl_xml: &str) -> Vec<Vec<String>> {
             }
             let tc_slice = &tc_rest[tc_pos..];
             let Some(tc_len) = find_matching_close(tc_slice, "<w:tc", "</w:tc>") else { break };
-            let (runs, ..) = parse_paragraph(&tc_slice[..tc_len]);
-            let t: String = runs.into_iter().map(|r| r.text).collect();
+            let parsed = parse_paragraph(&tc_slice[..tc_len]);
+            let t: String = parsed.runs.into_iter().map(|r| r.text).collect();
             cells.push(t.trim().replace('\n', " "));
             tc_rest = &tc_slice[tc_len..];
         }
@@ -990,8 +1046,19 @@ fn parse_docx_blocks(docx_bytes: &[u8]) -> Result<Vec<Block>, String> {
                 }
                 if let Some(len) = find_matching_close(slice, "<w:p", "</w:p>") {
                     let pxml = &slice[..len];
-                    let (runs, heading, bullet, align, indent_left_pt, space_before_pt, space_after_pt, bottom_border, has_right_tab, page_break, embeds) =
-                        parse_paragraph(pxml);
+                    let ParsedParagraph {
+                        runs,
+                        heading,
+                        bullet,
+                        align,
+                        indent_left_pt,
+                        space_before_pt,
+                        space_after_pt,
+                        bottom_border,
+                        has_right_tab,
+                        page_break,
+                        embeds,
+                    } = parse_paragraph(pxml);
                     if page_break {
                         blocks.push(Block::PageBreak);
                     }

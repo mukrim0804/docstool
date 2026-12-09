@@ -1,4 +1,5 @@
 import { ref } from 'vue'
+import type { Locale } from '../types/localdoc'
 import id from './id'
 import en from './en'
 import {
@@ -11,30 +12,44 @@ import {
   writeStoredLocale,
 } from './localeSync'
 
-export const messages = { id, en }
+type DeepStringRecord<T> = {
+  [K in keyof T]: T[K] extends string ? string : DeepStringRecord<T[K]>
+}
 
-function lookup(dict, key) {
+// Compile-time bidirectional key parity guarantee between id.ts and en.ts
+const _idParityCheck: DeepStringRecord<typeof en> = id
+const _enParityCheck: DeepStringRecord<typeof id> = en
+void _idParityCheck
+void _enParityCheck
+
+export type MessageDictionary = DeepStringRecord<typeof id>
+
+export const messages: Record<Locale, MessageDictionary> = { id, en }
+
+export type TranslationParams = Record<string, string | number | undefined>
+
+function lookup(dict: unknown, key: string): string | undefined {
   const parts = String(key).split('.')
-  let cur = dict
+  let cur: unknown = dict
   for (const p of parts) {
     if (cur == null || typeof cur !== 'object' || !(p in cur)) return undefined
-    cur = cur[p]
+    cur = (cur as Record<string, unknown>)[p]
   }
   return typeof cur === 'string' ? cur : undefined
 }
 
-export const locale = ref(resolveInitialLocale())
+export const locale = ref<Locale>(resolveInitialLocale())
 
-export function t(key, params) {
+export function t(key: string, params?: TranslationParams): string {
   const dict = messages[locale.value] || messages[DEFAULT_LOCALE]
   let str = lookup(dict, key)
   if (str === undefined) str = lookup(messages[DEFAULT_LOCALE], key)
   if (str === undefined) return key
   if (!params) return str
-  return str.replace(/\{(\w+)\}/g, (_, k) => (params[k] !== undefined ? String(params[k]) : `{${k}}`))
+  return str.replace(/\{(\w+)\}/g, (_, k: string) => (params[k] !== undefined ? String(params[k]) : `{${k}}`))
 }
 
-export function applyDocumentLocale(loc = locale.value) {
+export function applyDocumentLocale(loc: Locale | string = locale.value): void {
   if (typeof document === 'undefined') return
   const valid = normalizeLocale(loc) || DEFAULT_LOCALE
   document.documentElement.lang = valid
@@ -44,7 +59,7 @@ export function applyDocumentLocale(loc = locale.value) {
   if (desc && dict?.meta?.description) desc.setAttribute('content', dict.meta.description)
 }
 
-export function setLocale(next) {
+export function setLocale(next: Locale | string): Locale {
   const valid = persistLocale(next)
   if (!valid) return locale.value
   locale.value = valid
@@ -52,11 +67,11 @@ export function setLocale(next) {
   return valid
 }
 
-export function toggleLocale() {
+export function toggleLocale(): Locale {
   return setLocale(locale.value === 'id' ? 'en' : 'id')
 }
 
-export function syncLocaleFromCookie() {
+export function syncLocaleFromCookie(): Locale {
   if (typeof document === 'undefined') return locale.value
   const fromCookie = readCookieLocale(document.cookie)
   if (fromCookie && fromCookie !== locale.value) {
@@ -70,7 +85,7 @@ export function syncLocaleFromCookie() {
 }
 
 let listenersAttached = false
-export function initLocaleSync() {
+export function initLocaleSync(): void {
   applyDocumentLocale(locale.value)
   if (listenersAttached || typeof window === 'undefined' || typeof document === 'undefined') return
   listenersAttached = true
@@ -81,7 +96,7 @@ export function initLocaleSync() {
   }
   window.addEventListener('focus', onVisibleOrFocus)
   document.addEventListener('visibilitychange', onVisibleOrFocus)
-  window.addEventListener('storage', (e) => {
+  window.addEventListener('storage', (e: StorageEvent) => {
     if (e.key !== LOCALE_KEY) return
     const next = normalizeLocale(e.newValue)
     if (next && next !== locale.value) {

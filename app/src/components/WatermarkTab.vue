@@ -1,4 +1,4 @@
-<script setup>
+<script setup lang="ts">
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import DropZone from './DropZone.vue'
 import ResultList from './ResultList.vue'
@@ -8,34 +8,56 @@ import { useProgress } from '../lib/useProgress'
 import { wasm } from '../lib/wasmClient'
 import { db, logJob, uid } from '../lib/db'
 import { useStaged, useUi } from '../stores/app'
-import { baseName, download, extFor, fmtBytes, getDeviceLimits, isImage, mimeFor, saved, todayId, toJpegIfNeeded } from '../lib/files'
+import {
+  baseName,
+  download,
+  errorMessage,
+  extFor,
+  fmtBytes,
+  getDeviceLimits,
+  isImage,
+  mimeFor,
+  saved,
+  todayId,
+  toJpegIfNeeded,
+} from '../lib/files'
 import { messages, useI18n } from '../i18n'
+import type {
+  BatchItem,
+  ProcessResult,
+  WasmCompressOptions,
+  WasmWatermarkOptions,
+  WatermarkConfig,
+  WatermarkPattern,
+  WatermarkPreset,
+} from '../types/localdoc'
 
 const { locale, t } = useI18n()
 const ui = useUi()
 const staged = useStaged()
-const { items, running, progress, add, remove, clear, runAll } = useBatch()
+const { items, running, progress, add, remove, clear, runAll } = useBatch<ProcessResult>()
 const prog = useProgress()
 const limits = getDeviceLimits()
 
-const systemPresets = computed(() => [
+const systemPresets = computed<WatermarkPreset[]>(() => [
   { id: 'sys-doc', name: t('watermark.presetDocName'), text: t('watermark.presetDocText'), append_date: true, pattern: 'diagonal_repeat', angle: -30, opacity: 38, font_size: 26, color: '#dc2626', spacing: 52 },
   { id: 'sys-bank', name: t('watermark.presetBankName'), text: t('watermark.presetBankText'), append_date: true, pattern: 'bottom', angle: 0, opacity: 45, font_size: 24, color: '#dc2626', spacing: 50 },
   { id: 'sys-copy', name: t('watermark.presetCopyName'), text: t('watermark.presetCopyText'), append_date: false, pattern: 'center', angle: -20, opacity: 30, font_size: 42, color: '#ffffff', spacing: 60 },
 ])
-const custom = ref([])
-const f = ref({ ...systemPresets.value[0] })
-const showAdvanced = ref(false)
-const combo = ref(true)
-const comboKb = ref(200)
-const presetName = ref('')
+const custom = ref<WatermarkPreset[]>([])
+const f = ref<WatermarkConfig>({ ...systemPresets.value[0] })
+const showAdvanced = ref<boolean>(false)
+const combo = ref<boolean>(true)
+const comboKb = ref<number>(200)
+const presetName = ref<string>('')
 
 // If user hasn't customized the default watermark text, update it cleanly when switching ID/EN.
+const presetTextKeys = ['presetDocText', 'presetBankText', 'presetCopyText'] as const
 watch(locale, (nextLoc, prevLoc) => {
   const prevDict = messages[prevLoc]?.watermark
   const nextDict = messages[nextLoc]?.watermark
   if (!prevDict || !nextDict) return
-  for (const key of ['presetDocText', 'presetBankText', 'presetCopyText']) {
+  for (const key of presetTextKeys) {
     if (f.value.text === prevDict[key]) {
       f.value.text = nextDict[key]
       break
@@ -43,14 +65,14 @@ watch(locale, (nextLoc, prevLoc) => {
   }
 })
 
-const colors = computed(() => [
+const colors = computed<Array<[string, string]>>(() => [
   [t('watermark.colorRed'), '#dc2626'],
   [t('watermark.colorWhite'), '#ffffff'],
   [t('watermark.colorDarkSlate'), '#334155'],
   [t('watermark.colorTeal'), '#0f766e'],
 ])
 
-const positions = computed(() => [
+const positions = computed<Array<[WatermarkPattern, string]>>(() => [
   ['diagonal_repeat', t('watermark.posDiagonal')],
   ['top', t('watermark.posTop')],
   ['bottom', t('watermark.posBottom')],
@@ -58,8 +80,8 @@ const positions = computed(() => [
   ['corner', t('watermark.posCorner')],
 ])
 
-const finalText = computed(() => (f.value.append_date ? `${f.value.text} • ${todayId()}` : f.value.text))
-const wmOpts = computed(() => ({
+const finalText = computed<string>(() => (f.value.append_date ? `${f.value.text} • ${todayId()}` : f.value.text))
+const wmOpts = computed<WasmWatermarkOptions>(() => ({
   text: finalText.value,
   pattern: f.value.pattern,
   angle_deg: f.value.angle,
@@ -68,30 +90,38 @@ const wmOpts = computed(() => ({
   color_hex: f.value.color,
   spacing: f.value.spacing,
 }))
-const compOpts = (maxDim = 0) => ({ format: 'jpeg', quality: 90, max_dim: maxDim, target_kb: combo.value ? comboKb.value : 0 })
-
-onMounted(async () => {
-  custom.value = (await db.all('watermark_presets')).sort((a, b) => a.created_at - b.created_at)
+const compOpts = (maxDim = 0): WasmCompressOptions => ({
+  format: 'jpeg',
+  quality: 90,
+  max_dim: maxDim,
+  target_kb: combo.value ? comboKb.value : 0,
 })
 
-function applyPreset(p) {
+onMounted(async () => {
+  custom.value = (await db.all('watermark_presets')).sort((a, b) => (a.created_at || 0) - (b.created_at || 0))
+})
+
+function applyPreset(p: WatermarkPreset): void {
   f.value = { ...p }
 }
-async function savePreset() {
+async function savePreset(): Promise<void> {
   const name = presetName.value.trim()
-  if (!name) return ui.toast(t('common.presetNameRequired'), 'error')
-  const p = { ...f.value, id: uid(), name, created_at: Date.now() }
+  if (!name) {
+    ui.toast(t('common.presetNameRequired'), 'error')
+    return
+  }
+  const p: WatermarkPreset = { ...f.value, id: uid(), name, created_at: Date.now() }
   await db.put('watermark_presets', p)
   custom.value.push(p)
   presetName.value = ''
   ui.toast(t('common.presetSaved'), 'success')
 }
-async function removePreset(p) {
+async function removePreset(p: WatermarkPreset): Promise<void> {
   await db.del('watermark_presets', p.id)
   custom.value = custom.value.filter((x) => x.id !== p.id)
 }
 
-function onFiles(files) {
+function onFiles(files: File[]): void {
   const ok = files.filter(isImage)
   if (ok.length < files.length) ui.toast(t('common.skippedNotImage', { count: files.length - ok.length }), 'error')
   const room = limits.maxFiles - items.value.length
@@ -113,16 +143,16 @@ function onFiles(files) {
 }
 
 // ---- live preview (debounced) on the first image ----
-const previewUrl = ref('')
-const previewMs = ref(0)
-const previewing = ref(false)
-const zoomPreview = ref(false)
-let timer
+const previewUrl = ref<string>('')
+const previewMs = ref<number>(0)
+const previewing = ref<boolean>(false)
+const zoomPreview = ref<boolean>(false)
+let timer: ReturnType<typeof setTimeout> | undefined
 let token = 0
-const first = computed(() => items.value[0])
+const first = computed<BatchItem<ProcessResult> | undefined>(() => items.value[0])
 
-function resetPreview() {
-  clearTimeout(timer)
+function resetPreview(): void {
+  if (timer !== undefined) clearTimeout(timer)
   token++
   if (previewUrl.value) URL.revokeObjectURL(previewUrl.value)
   previewUrl.value = ''
@@ -130,15 +160,17 @@ function resetPreview() {
   previewing.value = false
 }
 
-function schedulePreview() {
+function schedulePreview(): void {
   if (!first.value) {
     resetPreview()
     return
   }
-  clearTimeout(timer)
-  timer = setTimeout(runPreview, 90)
+  if (timer !== undefined) clearTimeout(timer)
+  timer = setTimeout(() => {
+    void runPreview()
+  }, 90)
 }
-async function runPreview() {
+async function runPreview(): Promise<void> {
   const it = first.value
   if (!it) {
     resetPreview()
@@ -150,12 +182,12 @@ async function runPreview() {
     const buffer = await toJpegIfNeeded(it.file)
     const r = await wasm.watermark(buffer, wmOpts.value, { format: 'jpeg', quality: 80, max_dim: 1100, target_kb: 0 })
     if (my !== token) return
-    const url = URL.createObjectURL(new Blob([r.bytes], { type: 'image/jpeg' }))
+    const url = URL.createObjectURL(new Blob([r.bytes.slice()], { type: 'image/jpeg' }))
     if (previewUrl.value) URL.revokeObjectURL(previewUrl.value)
     previewUrl.value = url
     previewMs.value = r.ms
   } catch (e) {
-    if (my === token) ui.toast(e.message, 'error')
+    if (my === token) ui.toast(errorMessage(e), 'error')
   } finally {
     if (my === token) previewing.value = false
   }
@@ -163,10 +195,10 @@ async function runPreview() {
 watch([wmOpts, () => first.value?.id], schedulePreview, { deep: true })
 onBeforeUnmount(resetPreview)
 
-async function processOne(it) {
+async function processOne(it: BatchItem<ProcessResult>): Promise<ProcessResult> {
   const buffer = await toJpegIfNeeded(it.file)
   const r = await wasm.watermark(buffer, wmOpts.value, compOpts())
-  const blob = new Blob([r.bytes], { type: mimeFor(r.meta.format) })
+  const blob = new Blob([r.bytes.slice()], { type: mimeFor(r.meta.format) })
   return {
     blob,
     url: URL.createObjectURL(blob),
@@ -180,14 +212,18 @@ async function processOne(it) {
     ms: r.ms,
   }
 }
-async function start() {
+
+type DoneBatchItem = BatchItem<ProcessResult> & { result: ProcessResult }
+const isDoneItem = (i: BatchItem<ProcessResult>): i is DoneBatchItem => i.status === 'done' && i.result !== null
+
+async function start(): Promise<void> {
   const t0 = performance.now()
   const tot = items.value.length
   prog.start(t('watermark.progStart', { count: tot }), tot === 1 ? 88 : 15)
   await runAll(processOne, limits.concurrency, (doneCount, all) => {
     prog.set(Math.max(5, Math.round((doneCount / Math.max(1, all)) * 98)), t('watermark.progStep', { done: doneCount, total: all }))
   })
-  const done = items.value.filter((i) => i.status === 'done')
+  const done = items.value.filter(isDoneItem)
   if (!done.length) {
     prog.reset()
     return
@@ -197,15 +233,18 @@ async function start() {
   const total = Math.round(performance.now() - t0)
   prog.finish(t('watermark.progDone', { count: done.length }))
   ui.toast(t('watermark.toastDone', { ms: total, inB: fmtBytes(inB), outB: fmtBytes(outB) }), 'success')
-  logJob(
+  void logJob(
     { module_type: 'watermark', file_count: done.length, total_input_bytes: inB, total_output_bytes: outB, saved_percent: saved(inB, outB), duration_ms: total },
     done.map((i) => ({ file_extension: extFor(i.result.format), input_bytes: i.origSize, output_bytes: i.result.size, final_quality: i.result.quality, exif_stripped: true, duration_ms: i.result.ms })),
   )
 }
-const outName = (it) => `${baseName(it.name)}-watermark.${extFor(it.result.format)}`
-const downloadOne = (it) => download(it.result.blob, outName(it))
-async function downloadZip() {
-  const done = items.value.filter((i) => i.status === 'done')
+const outName = (it: DoneBatchItem): string => `${baseName(it.name)}-watermark.${extFor(it.result.format)}`
+const downloadOne = (it: BatchItem<ProcessResult>): void => {
+  if (!it.result) return
+  download(it.result.blob, outName(it as DoneBatchItem))
+}
+async function downloadZip(): Promise<void> {
+  const done = items.value.filter(isDoneItem)
   prog.start(t('common.zipPreparingCount', { count: done.length }), 88)
   try {
     const r = await wasm.zip(done.map(outName), await Promise.all(done.map((i) => i.result.blob.arrayBuffer())))
@@ -213,15 +252,17 @@ async function downloadZip() {
     prog.finish(t('common.zipReady'))
   } catch (e) {
     prog.reset()
-    ui.toast(t('common.zipFailed', { msg: e.message }), 'error')
+    ui.toast(t('common.zipFailed', { msg: errorMessage(e) }), 'error')
   }
 }
-function toPdf(list) {
-  staged.add(list.map((i) => ({ name: outName(i), blob: i.result.blob })))
-  ui.toast(t('common.sentToPdf', { count: list.length }), 'success')
+function toPdf(list: BatchItem<ProcessResult>[]): void {
+  const ready = list.filter(isDoneItem)
+  if (!ready.length) return
+  staged.add(ready.map((i) => ({ name: outName(i), blob: i.result.blob })))
+  ui.toast(t('common.sentToPdf', { count: ready.length }), 'success')
   ui.tab = 'pdf'
 }
-const doneItems = computed(() => items.value.filter((i) => i.status === 'done'))
+const doneItems = computed<DoneBatchItem[]>(() => items.value.filter(isDoneItem))
 </script>
 
 <template>

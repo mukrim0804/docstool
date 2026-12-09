@@ -1,4 +1,4 @@
-<script setup>
+<script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import DropZone from './DropZone.vue'
 import ResultList from './ResultList.vue'
@@ -8,35 +8,54 @@ import { useProgress } from '../lib/useProgress'
 import { wasm } from '../lib/wasmClient'
 import { db, getSettings, logJob, saveSettings, uid } from '../lib/db'
 import { useStaged, useUi } from '../stores/app'
-import { baseName, download, extFor, fmtBytes, getDeviceLimits, isImage, mimeFor, saved, toJpegIfNeeded } from '../lib/files'
+import {
+  baseName,
+  download,
+  errorMessage,
+  extFor,
+  fmtBytes,
+  getDeviceLimits,
+  isImage,
+  mimeFor,
+  saved,
+  toJpegIfNeeded,
+} from '../lib/files'
 import { useI18n } from '../i18n'
+import type {
+  BatchItem,
+  CompressionPreset,
+  CompressMode,
+  ImageFormat,
+  ProcessResult,
+  WasmCompressOptions,
+} from '../types/localdoc'
 
 const { t } = useI18n()
 const ui = useUi()
 const staged = useStaged()
-const { items, running, progress, add, remove, clear, runAll } = useBatch()
+const { items, running, progress, add, remove, clear, runAll } = useBatch<ProcessResult>()
 const prog = useProgress()
 const limits = getDeviceLimits()
 
-const systemPresets = computed(() => [
+const systemPresets = computed<CompressionPreset[]>(() => [
   { id: 'sys-cpns', name: t('compress.presetCpns'), mode: 'target', target_kb: 200, quality: 80, format: 'jpeg', max_dim: 1920, is_system_default: true },
   { id: 'sys-produk', name: t('compress.presetProduct'), mode: 'target', target_kb: 300, quality: 82, format: 'jpeg', max_dim: 1600, is_system_default: true },
   { id: 'sys-ringan', name: t('compress.presetFast'), mode: 'target', target_kb: 100, quality: 75, format: 'jpeg', max_dim: 1280, is_system_default: true },
   { id: 'sys-tajam', name: t('compress.presetSharp'), mode: 'manual', target_kb: 0, quality: 88, format: 'jpeg', max_dim: 0, is_system_default: true },
 ])
 
-const customPresets = ref([])
-const presetName = ref('')
-const showAdvanced = ref(false)
-const mode = ref('target') // target | manual
-const targetKb = ref(200)
-const customKb = ref('')
-const quality = ref(80)
-const format = ref('jpeg')
-const maxDim = ref(0)
+const customPresets = ref<CompressionPreset[]>([])
+const presetName = ref<string>('')
+const showAdvanced = ref<boolean>(false)
+const mode = ref<CompressMode>('target')
+const targetKb = ref<number>(200)
+const customKb = ref<string>('')
+const quality = ref<number>(80)
+const format = ref<ImageFormat>('jpeg')
+const maxDim = ref<number>(0)
 
 const presets = [100, 200, 500, 1024]
-const effectiveKb = computed(() => (customKb.value ? Math.max(10, parseInt(customKb.value) || 0) : targetKb.value))
+const effectiveKb = computed<number>(() => (customKb.value ? Math.max(10, parseInt(customKb.value) || 0) : targetKb.value))
 
 onMounted(async () => {
   try {
@@ -47,7 +66,7 @@ onMounted(async () => {
   } catch {}
 })
 
-function applyPreset(p) {
+function applyPreset(p: CompressionPreset): void {
   mode.value = p.mode === 'manual' ? 'manual' : 'target'
   format.value = p.format === 'png' ? 'png' : 'jpeg'
   quality.value = p.quality || 80
@@ -63,15 +82,19 @@ function applyPreset(p) {
   }
 }
 
-async function savePreset() {
+async function savePreset(): Promise<void> {
   const name = presetName.value.trim()
-  if (!name) return ui.toast(t('common.presetNameRequired'), 'error')
-  const p = {
+  if (!name) {
+    ui.toast(t('common.presetNameRequired'), 'error')
+    return
+  }
+  const resolvedFormat: ImageFormat = mode.value === 'target' ? 'jpeg' : format.value
+  const p: CompressionPreset = {
     id: uid(),
     name,
     mode: mode.value,
-    output_format: mode.value === 'target' ? 'jpeg' : format.value,
-    format: mode.value === 'target' ? 'jpeg' : format.value,
+    output_format: resolvedFormat,
+    format: resolvedFormat,
     target_kb: mode.value === 'target' ? effectiveKb.value : null,
     quality: quality.value,
     max_dim: maxDim.value,
@@ -85,12 +108,12 @@ async function savePreset() {
   ui.toast(t('common.presetSaved'), 'success')
 }
 
-async function removePreset(p) {
+async function removePreset(p: CompressionPreset): Promise<void> {
   await db.del('compression_presets', p.id)
   customPresets.value = customPresets.value.filter((x) => x.id !== p.id)
 }
 
-function onFiles(files) {
+function onFiles(files: File[]): void {
   const ok = files.filter(isImage)
   if (ok.length < files.length) ui.toast(t('common.skippedNotImage', { count: files.length - ok.length }), 'error')
   const room = limits.maxFiles - items.value.length
@@ -111,17 +134,17 @@ function onFiles(files) {
   add(list)
 }
 
-async function processOne(it) {
+async function processOne(it: BatchItem<ProcessResult>): Promise<ProcessResult> {
   const wantPng = mode.value === 'manual' && format.value === 'png'
   const buffer = await toJpegIfNeeded(it.file, wantPng)
-  const opts = {
+  const opts: WasmCompressOptions = {
     format: mode.value === 'target' ? 'jpeg' : format.value,
     quality: quality.value,
     max_dim: maxDim.value,
     target_kb: mode.value === 'target' ? effectiveKb.value : 0,
   }
   const r = await wasm.compress(buffer, opts)
-  const blob = new Blob([r.bytes], { type: mimeFor(r.meta.format) })
+  const blob = new Blob([r.bytes.slice()], { type: mimeFor(r.meta.format) })
   return {
     blob,
     url: URL.createObjectURL(blob),
@@ -136,15 +159,18 @@ async function processOne(it) {
   }
 }
 
-async function start() {
-  saveSettings({ default_target_kb: effectiveKb.value, default_image_format: format.value })
+type DoneBatchItem = BatchItem<ProcessResult> & { result: ProcessResult }
+const isDoneItem = (i: BatchItem<ProcessResult>): i is DoneBatchItem => i.status === 'done' && i.result !== null
+
+async function start(): Promise<void> {
+  void saveSettings({ default_target_kb: effectiveKb.value, default_image_format: format.value })
   const t0 = performance.now()
   const totalCount = items.value.length
   prog.start(t('compress.progStart', { count: totalCount }), totalCount === 1 ? 88 : 15)
   await runAll(processOne, limits.concurrency, (doneCount, tot) => {
     prog.set(Math.max(5, Math.round((doneCount / Math.max(1, tot)) * 98)), t('compress.progStep', { done: doneCount, total: tot }))
   })
-  const done = items.value.filter((i) => i.status === 'done')
+  const done = items.value.filter(isDoneItem)
   if (!done.length) {
     prog.reset()
     return
@@ -160,7 +186,7 @@ async function start() {
     t('compress.toastDone', { engine: engineLabel, ms: total, pct, inB: fmtBytes(inB), outB: fmtBytes(outB) }),
     'success',
   )
-  logJob(
+  void logJob(
     {
       module_type: 'compress',
       file_count: done.length,
@@ -181,12 +207,13 @@ async function start() {
   )
 }
 
-const outName = (it) => `${baseName(it.name)}-compressed.${extFor(it.result.format)}`
-function downloadOne(it) {
-  download(it.result.blob, outName(it))
+const outName = (it: DoneBatchItem): string => `${baseName(it.name)}-compressed.${extFor(it.result.format)}`
+function downloadOne(it: BatchItem<ProcessResult>): void {
+  if (!it.result) return
+  download(it.result.blob, outName(it as DoneBatchItem))
 }
-async function downloadZip() {
-  const done = items.value.filter((i) => i.status === 'done')
+async function downloadZip(): Promise<void> {
+  const done = items.value.filter(isDoneItem)
   prog.start(t('common.zipPreparingCount', { count: done.length }), 88)
   try {
     const buffers = await Promise.all(done.map((i) => i.result.blob.arrayBuffer()))
@@ -195,15 +222,17 @@ async function downloadZip() {
     prog.finish(t('common.zipReady'))
   } catch (e) {
     prog.reset()
-    ui.toast(t('common.zipFailed', { msg: e.message }), 'error')
+    ui.toast(t('common.zipFailed', { msg: errorMessage(e) }), 'error')
   }
 }
-function toPdf(list) {
-  staged.add(list.map((i) => ({ name: outName(i), blob: i.result.blob })))
-  ui.toast(t('common.sentToPdf', { count: list.length }), 'success')
+function toPdf(list: BatchItem<ProcessResult>[]): void {
+  const ready = list.filter(isDoneItem)
+  if (!ready.length) return
+  staged.add(ready.map((i) => ({ name: outName(i), blob: i.result.blob })))
+  ui.toast(t('common.sentToPdf', { count: ready.length }), 'success')
   ui.tab = 'pdf'
 }
-const doneItems = computed(() => items.value.filter((i) => i.status === 'done'))
+const doneItems = computed<DoneBatchItem[]>(() => items.value.filter(isDoneItem))
 const summary = computed(() => {
   if (!doneItems.value.length) return null
   const inB = doneItems.value.reduce((s, i) => s + i.origSize, 0)

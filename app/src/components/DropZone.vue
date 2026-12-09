@@ -1,37 +1,50 @@
-<script setup>
+<script setup lang="ts">
 import { ref, computed } from 'vue'
 import { useI18n } from '../i18n'
 
 const { t } = useI18n()
-const props = defineProps({
-  accept: { type: String, default: 'image/*' },
-  multiple: { type: Boolean, default: true },
-  label: { type: String, default: '' },
-  hint: { type: String, default: '' },
-  showSteps: { type: Boolean, default: false },
-  steps: { type: Array, default: null },
-})
-const emit = defineEmits(['files'])
-const input = ref(null)
-const over = ref(false)
+const props = withDefaults(
+  defineProps<{
+    accept?: string
+    multiple?: boolean
+    label?: string
+    hint?: string
+    showSteps?: boolean
+    steps?: string[] | null
+  }>(),
+  {
+    accept: 'image/*',
+    multiple: true,
+    label: '',
+    hint: '',
+    showSteps: false,
+    steps: null,
+  },
+)
+const emit = defineEmits<{
+  files: [files: File[]]
+}>()
+const input = ref<HTMLInputElement | null>(null)
+const over = ref<boolean>(false)
 
 const resolvedLabel = computed(() => props.label || t('dropzone.defaultLabel'))
 const resolvedHint = computed(() => props.hint || t('dropzone.defaultHint'))
-const resolvedSteps = computed(
+const resolvedSteps = computed<string[]>(
   () => props.steps ?? [t('dropzone.defaultStep1'), t('dropzone.defaultStep2'), t('dropzone.defaultStep3')],
 )
 
-function pick(list) {
-  const files = [...list]
+function pick(list: FileList | File[]): void {
+  const files = Array.from(list)
   if (files.length) emit('files', props.multiple ? files : files.slice(0, 1))
 }
-function onDrop(e) {
+function onDrop(e: DragEvent): void {
   over.value = false
   pick(e.dataTransfer?.files || [])
 }
-function onChange(e) {
-  pick(e.target.files || [])
-  e.target.value = ''
+function onChange(e: Event): void {
+  const target = e.target as HTMLInputElement
+  pick(target.files || [])
+  target.value = ''
 }
 </script>
 
@@ -41,8 +54,8 @@ function onChange(e) {
     :class="{ 'border-teal-600 bg-teal-50/70 dark:border-teal-500 dark:bg-teal-950/30': over }"
     role="button"
     tabindex="0"
-    @click="input.click()"
-    @keydown.enter.prevent="input.click()"
+    @click="input?.click()"
+    @keydown.enter.prevent="input?.click()"
     @dragover.prevent="over = true"
     @dragleave.prevent="over = false"
     @drop.prevent="onDrop"

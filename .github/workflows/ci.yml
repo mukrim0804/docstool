@@ -1,0 +1,123 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - 'feat/**'
+  pull_request:
+    branches:
+      - main
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust-wasm:
+    name: Rust & WASM
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust-core
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust-core
+
+      - name: Run Rust unit tests
+        run: cargo test --locked
+
+      - name: Run Clippy lints
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Install wasm-pack
+        run: curl -sSfL https://drager.github.io/wasm-pack/installer/init.sh | sh
+
+      - name: Build WebAssembly package
+        run: wasm-pack build --target web --release --out-dir ../app/src/wasm
+
+      - name: Upload compiled WASM bindings
+        uses: actions/upload-artifact@v4
+        with:
+          name: localdoc-wasm
+          path: app/src/wasm
+          retention-days: 1
+
+  frontend-ts:
+    name: Frontend TypeScript & Build
+    runs-on: ubuntu-latest
+    needs: rust-wasm
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download compiled WASM bindings
+        uses: actions/download-artifact@v4
+        with:
+          name: localdoc-wasm
+          path: app/src/wasm
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm --prefix app ci
+
+      - name: Typecheck Vue & TypeScript (strict)
+        run: npm --prefix app run typecheck
+
+      - name: Build production bundle
+        run: npm --prefix app run build
+
+  docker-build:
+    name: Multi-Stage Docker Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build multi-stage image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          push: false
+          load: true
+          tags: localdoc:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Verify non-root Nginx config and runtime endpoints
+        run: |
+          docker run --rm --entrypoint nginx localdoc:ci -t
+          docker run -d --name localdoc-smoke -p 8080:8080 localdoc:ci
+          trap 'docker rm -f localdoc-smoke >/dev/null 2>&1 || true' EXIT
+          for i in $(seq 1 15); do
+            if curl -fsS http://127.0.0.1:8080/healthz | grep -qx 'ok'; then
+              break
+            fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8080/healthz | grep -qx 'ok'
+          curl -fsSI http://127.0.0.1:8080/ | grep -iE '^HTTP/.* 200'
+          WASM_PATH=$(docker exec localdoc-smoke sh -c 'ls /usr/share/nginx/html/assets/*.wasm | head -n 1')
+          WASM_FILE=$(basename "$WASM_PATH")
+          curl -fsSI "http://127.0.0.1:8080/assets/${WASM_FILE}" | grep -i 'content-type: application/wasm'

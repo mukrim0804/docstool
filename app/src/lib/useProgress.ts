@@ -7,23 +7,23 @@ import { t } from '../i18n'
  * interpolation during single opaque WASM calls, snapping cleanly to 100% on finish.
  */
 export function useProgress() {
-  const active = ref(false)
-  const percent = ref(0)
-  const label = ref('')
-  const done = ref(false)
+  const active = ref<boolean>(false)
+  const percent = ref<number>(0)
+  const label = ref<string>('')
+  const done = ref<boolean>(false)
 
-  let creepTimer = null
-  let hideTimer = null
+  let creepTimer: ReturnType<typeof setInterval> | null = null
+  let hideTimer: ReturnType<typeof setTimeout> | null = null
 
-  function clearTimers() {
-    clearInterval(creepTimer)
-    clearTimeout(hideTimer)
+  function clearTimers(): void {
+    if (creepTimer !== null) clearInterval(creepTimer)
+    if (hideTimer !== null) clearTimeout(hideTimer)
     creepTimer = null
     hideTimer = null
   }
 
   /** Start from 1% and optionally creep toward `autoCap`% until real updates or finish(). */
-  function start(text = t('common.processing'), autoCap = 0) {
+  function start(text: string = t('common.processing'), autoCap = 0): void {
     clearTimers()
     active.value = true
     done.value = false
@@ -40,7 +40,7 @@ export function useProgress() {
   }
 
   /** Set explicit progress between 1% and 99% (never jumps backward while active). */
-  function set(pct, text) {
+  function set(pct: number, text?: string): void {
     if (!active.value) active.value = true
     done.value = false
     const clamped = Math.max(1, Math.min(99, Math.round(pct)))
@@ -49,8 +49,8 @@ export function useProgress() {
   }
 
   /** Smoothly creep from current % toward a phase ceiling (e.g., during final WASM assembly). */
-  function phase(fromPct, toPct, text) {
-    clearInterval(creepTimer)
+  function phase(fromPct: number, toPct: number, text?: string): void {
+    if (creepTimer !== null) clearInterval(creepTimer)
     set(fromPct, text)
     creepTimer = setInterval(() => {
       if (percent.value < toPct) {
@@ -61,7 +61,7 @@ export function useProgress() {
   }
 
   /** Snap to 100%, hold briefly so user sees completion, then hide. */
-  function finish(text = t('common.done')) {
+  function finish(text: string = t('common.done')): void {
     clearTimers()
     percent.value = 100
     done.value = true
@@ -74,7 +74,7 @@ export function useProgress() {
     }, 1100)
   }
 
-  function reset() {
+  function reset(): void {
     clearTimers()
     active.value = false
     done.value = false
