@@ -1,24 +1,59 @@
 // Promise-based RPC client for the WASM Web Worker with automatic Canvas fallback for compression.
-import WasmWorker from './worker.js?worker'
+import WasmWorker from './worker.ts?worker'
 import { canvasToBlob, getDeviceLimits, loadDrawable, makeCanvas } from './files'
 import { t } from '../i18n'
+import type {
+  DocxDocumentPayload,
+  ImageFormat,
+  PdfTransformStep,
+  WasmBytesResponse,
+  WasmCompressOptions,
+  WasmDocxToPdfOptions,
+  WasmImagesToPdfOptions,
+  WasmInspectPdfResponse,
+  WasmProcessResponse,
+  WasmWatermarkOptions,
+} from '../types/localdoc'
+
+interface WorkerSuccessMessage {
+  id: number
+  ok: true
+  bytes?: Uint8Array
+  meta?: unknown
+  ms: number
+}
+
+interface WorkerErrorMessage {
+  id: number
+  ok: false
+  error: string
+}
+
+type WorkerMessage = WorkerSuccessMessage | WorkerErrorMessage
+
+interface PendingCall {
+  resolve: (value: WorkerSuccessMessage) => void
+  reject: (reason: Error) => void
+  worker: Worker
+}
 
 const POOL_SIZE = Math.max(1, Math.min(getDeviceLimits().concurrency, (navigator.hardwareConcurrency || 2) - 1))
-let pool = []
+let pool: Worker[] = []
 let nextId = 1
-const pending = new Map()
+const pending = new Map<number, PendingCall>()
 let rr = 0
 
-function spawn() {
+function spawn(): Worker {
   const w = new WasmWorker()
-  w.onmessage = (e) => {
+  w.onmessage = (e: MessageEvent<WorkerMessage>) => {
     const m = e.data
     const p = pending.get(m.id)
     if (!p) return
     pending.delete(m.id)
-    m.ok ? p.resolve(m) : p.reject(new Error(m.error))
+    if (m.ok) p.resolve(m)
+    else p.reject(new Error(m.error))
   }
-  w.onerror = (e) => {
+  w.onerror = (e: ErrorEvent) => {
     const msg = e?.message || t('common.workerStartError')
     for (const [id, p] of pending.entries()) {
       if (p.worker === w) {
@@ -27,33 +62,40 @@ function spawn() {
       }
     }
     pool = pool.filter((x) => x !== w)
-    try { w.terminate() } catch {}
+    try {
+      w.terminate()
+    } catch {}
   }
   return w
 }
 
-function call(op, payload, transfer = []) {
+function call<TResult>(op: string, payload: unknown, transfer: Transferable[] = []): Promise<TResult> {
   if (typeof WebAssembly === 'undefined' || typeof Worker === 'undefined') {
     return Promise.reject(new Error(t('common.wasmUnsupported')))
   }
   while (pool.length < POOL_SIZE) pool.push(spawn())
   const id = nextId++
   const w = pool[rr++ % pool.length]
-  return new Promise((resolve, reject) => {
-    pending.set(id, { resolve, reject, worker: w })
+  return new Promise<TResult>((resolve, reject) => {
+    pending.set(id, {
+      resolve: (v) => resolve(v as unknown as TResult),
+      reject,
+      worker: w,
+    })
     w.postMessage({ id, op, payload }, transfer)
   })
 }
 
-const copy = (buf) => buf.slice(0)
+const copy = (buf: ArrayBuffer): ArrayBuffer => buf.slice(0)
 
-function isWasmFailure(err) {
-  const m = String(err?.message || err || '').toLowerCase()
+function isWasmFailure(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || '')
+  const m = msg.toLowerCase()
   return /wasm|webassembly|worker|fetch|instantiate|compile|memory|tidak didukung|not supported/.test(m)
 }
 
 /** Browser Canvas + toBlob fallback if WASM cannot initialize on older browsers/devices. */
-async function canvasCompressFallback(buffer, opts = {}) {
+async function canvasCompressFallback(buffer: ArrayBuffer, opts: WasmCompressOptions = {}): Promise<WasmProcessResponse> {
   const t0 = performance.now()
   const originalBytes = buffer.byteLength
   const srcBlob = new Blob([buffer])
@@ -68,9 +110,10 @@ async function canvasCompressFallback(buffer, opts = {}) {
       h = Math.max(16, Math.round(h * s))
     }
 
-    const render = async (rw, rh, format, q) => {
+    const render = async (rw: number, rh: number, format: ImageFormat, q: number): Promise<Blob> => {
       const c = makeCanvas(rw, rh)
-      const ctx = c.getContext('2d')
+      const ctx = c.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null
+      if (!ctx) throw new Error(t('common.canvasError'))
       if (format !== 'png') {
         ctx.fillStyle = '#fff'
         ctx.fillRect(0, 0, rw, rh)
@@ -126,7 +169,7 @@ async function canvasCompressFallback(buffer, opts = {}) {
       }
     }
 
-    const fmt = (opts.format || 'jpeg').toLowerCase() === 'png' ? 'png' : 'jpeg'
+    const fmt: ImageFormat = (opts.format || 'jpeg').toLowerCase() === 'png' ? 'png' : 'jpeg'
     const q = Math.min(95, Math.max(10, opts.quality || 80))
     const blob = await render(w, h, fmt, q)
     const bytes = new Uint8Array(await blob.arrayBuffer())
@@ -151,25 +194,37 @@ async function canvasCompressFallback(buffer, opts = {}) {
 }
 
 export const wasm = {
-  warmup: () => call('warmup', {}).catch(() => {}),
-  /** @returns {Promise<{bytes:Uint8Array, meta:object, ms:number}>} */
-  compress: async (buffer, opts) => {
+  warmup: (): Promise<unknown> => call('warmup', {}).catch(() => {}),
+  compress: async (buffer: ArrayBuffer, opts: WasmCompressOptions): Promise<WasmProcessResponse> => {
     const backup = copy(buffer)
     try {
-      return await call('compress', { buffer, opts }, [buffer])
+      return await call<WasmProcessResponse>('compress', { buffer, opts }, [buffer])
     } catch (err) {
       if (!isWasmFailure(err)) throw err
       return canvasCompressFallback(backup, opts)
     }
   },
-  watermark: (buffer, wm, opts) => call('watermark', { buffer, wm, opts }, [buffer]),
-  zip: (names, buffers) => call('zip', { names, buffers }, buffers),
-  imagesToPdf: (buffers, opts) => call('imagesToPdf', { buffers, opts }, buffers),
-  inspectPdf: (buffer) => call('inspectPdf', { buffer: copy(buffer) }),
-  mergePdfs: (buffers) => call('mergePdfs', { buffers }, buffers),
-  transformPdf: (buffer, plan) => call('transformPdf', { buffer: copy(buffer), plan }),
-  buildDocx: (doc, images = []) => call('buildDocx', { doc, images }, images),
-  docxToPdf: (buffer, opts) => call('docxToPdf', { buffer: copy(buffer), opts }),
-  benchmarkPixels: (buffer, srcW, srcH, dstW, dstH) =>
-    call('benchmarkPixels', { buffer, srcW, srcH, dstW, dstH }, [buffer]),
+  watermark: (buffer: ArrayBuffer, wm: WasmWatermarkOptions, opts: WasmCompressOptions): Promise<WasmProcessResponse> =>
+    call<WasmProcessResponse>('watermark', { buffer, wm, opts }, [buffer]),
+  zip: (names: string[], buffers: ArrayBuffer[]): Promise<WasmBytesResponse> =>
+    call<WasmBytesResponse>('zip', { names, buffers }, buffers),
+  imagesToPdf: (buffers: ArrayBuffer[], opts: WasmImagesToPdfOptions): Promise<WasmBytesResponse> =>
+    call<WasmBytesResponse>('imagesToPdf', { buffers, opts }, buffers),
+  inspectPdf: (buffer: ArrayBuffer): Promise<WasmInspectPdfResponse> =>
+    call<WasmInspectPdfResponse>('inspectPdf', { buffer: copy(buffer) }),
+  mergePdfs: (buffers: ArrayBuffer[]): Promise<WasmBytesResponse> =>
+    call<WasmBytesResponse>('mergePdfs', { buffers }, buffers),
+  transformPdf: (buffer: ArrayBuffer, plan: PdfTransformStep[]): Promise<WasmBytesResponse> =>
+    call<WasmBytesResponse>('transformPdf', { buffer: copy(buffer), plan }),
+  buildDocx: (doc: DocxDocumentPayload, images: ArrayBuffer[] = []): Promise<WasmBytesResponse> =>
+    call<WasmBytesResponse>('buildDocx', { doc, images }, images),
+  docxToPdf: (buffer: ArrayBuffer, opts: WasmDocxToPdfOptions): Promise<WasmBytesResponse> =>
+    call<WasmBytesResponse>('docxToPdf', { buffer: copy(buffer), opts }),
+  benchmarkPixels: (
+    buffer: ArrayBuffer,
+    srcW: number,
+    srcH: number,
+    dstW: number,
+    dstH: number,
+  ): Promise<WasmBytesResponse> => call<WasmBytesResponse>('benchmarkPixels', { buffer, srcW, srcH, dstW, dstH }, [buffer]),
 }

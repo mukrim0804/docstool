@@ -1,5 +1,5 @@
-<script setup>
-import { ref, computed, KeepAlive, onMounted, onBeforeUnmount } from 'vue'
+<script setup lang="ts">
+import { ref, computed, KeepAlive, onMounted, onBeforeUnmount, type Component } from 'vue'
 import CompressTab from './components/CompressTab.vue'
 import WatermarkTab from './components/WatermarkTab.vue'
 import ImageToPdfTab from './components/ImageToPdfTab.vue'
@@ -10,11 +10,19 @@ import HistoryPanel from './components/HistoryPanel.vue'
 import { saveSettings } from './lib/db'
 import { useStaged, useUi } from './stores/app'
 import { useI18n } from './i18n'
+import type { ThemeMode, ToolTabId } from './types/localdoc'
+
+interface TabDefinition {
+  id: ToolTabId
+  label: string
+  sub: string
+  comp: Component
+}
 
 const { locale, t, toggleLocale } = useI18n()
 const ui = useUi()
 const staged = useStaged()
-const tabs = computed(() => [
+const tabs = computed<TabDefinition[]>(() => [
   { id: 'compress', label: t('tabs.compress.label'), sub: t('tabs.compress.sub'), comp: CompressTab },
   { id: 'watermark', label: t('tabs.watermark.label'), sub: t('tabs.watermark.sub'), comp: WatermarkTab },
   { id: 'pdf', label: t('tabs.pdf.label'), sub: t('tabs.pdf.sub'), comp: ImageToPdfTab },
@@ -22,21 +30,37 @@ const tabs = computed(() => [
   { id: 'convert', label: t('tabs.convert.label'), sub: t('tabs.convert.sub'), comp: ConvertDocTab },
 ])
 
+const activeTabComp = computed<Component>(() => {
+  const found = tabs.value.find((tab) => tab.id === ui.tab)
+  return found ? found.comp : CompressTab
+})
+
 const iconUrl = `${import.meta.env.BASE_URL}icon.svg`
-const theme = ref(JSON.parse(localStorage.getItem('localdoc-theme') || '"system"'))
-function cycleTheme() {
-  theme.value = { system: 'light', light: 'dark', dark: 'system' }[theme.value]
+const initialTheme = (): ThemeMode => {
+  try {
+    const parsed = JSON.parse(localStorage.getItem('localdoc-theme') || '"system"')
+    if (parsed === 'light' || parsed === 'dark' || parsed === 'system') return parsed
+  } catch {}
+  return 'system'
+}
+const theme = ref<ThemeMode>(initialTheme())
+const nextThemeMap: Record<ThemeMode, ThemeMode> = { system: 'light', light: 'dark', dark: 'system' }
+const themeKeyMap: Record<ThemeMode, string> = {
+  system: 'header.themeSystem',
+  light: 'header.themeLight',
+  dark: 'header.themeDark',
+}
+
+function cycleTheme(): void {
+  theme.value = nextThemeMap[theme.value]
   localStorage.setItem('localdoc-theme', JSON.stringify(theme.value))
-  saveSettings({ theme: theme.value })
+  void saveSettings({ theme: theme.value })
   const dark = theme.value === 'dark' || (theme.value === 'system' && matchMedia('(prefers-color-scheme: dark)').matches)
   document.documentElement.classList.toggle('dark', dark)
 }
-const themeLabel = computed(() => {
-  const key = { system: 'header.themeSystem', light: 'header.themeLight', dark: 'header.themeDark' }[theme.value]
-  return t(key || 'header.themeSystem')
-})
-const shieldOpen = ref(false)
-const online = ref(navigator.onLine)
+const themeLabel = computed(() => t(themeKeyMap[theme.value] || 'header.themeSystem'))
+const shieldOpen = ref<boolean>(false)
+const online = ref<boolean>(navigator.onLine)
 const onOnline = () => (online.value = true)
 const onOffline = () => (online.value = false)
 onMounted(() => {
@@ -173,7 +197,7 @@ onBeforeUnmount(() => {
 
     <main>
       <KeepAlive>
-        <component :is="tabs.find((tab) => tab.id === ui.tab).comp" />
+        <component :is="activeTabComp" />
       </KeepAlive>
     </main>
 

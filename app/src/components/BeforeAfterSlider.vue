@@ -1,26 +1,31 @@
-<script setup>
+<script setup lang="ts">
 import { ref } from 'vue'
 import { useI18n } from '../i18n'
 
 const { t } = useI18n()
-defineProps({ before: String, after: String })
-const pos = ref(50)
-const box = ref(null)
+defineProps<{
+  before: string
+  after: string
+}>()
+const pos = ref<number>(50)
+const box = ref<HTMLDivElement | null>(null)
 let dragging = false
 
-function setFrom(e) {
+function setFrom(e: MouseEvent | TouchEvent): void {
+  if (!box.value) return
   const r = box.value.getBoundingClientRect()
-  const x = (e.touches ? e.touches[0].clientX : e.clientX) - r.left
+  const clientX = 'touches' in e ? e.touches[0].clientX : e.clientX
+  const x = clientX - r.left
   pos.value = Math.min(100, Math.max(0, (x / r.width) * 100))
 }
-function down(e) {
+function down(e: MouseEvent | TouchEvent): void {
   dragging = true
   setFrom(e)
 }
-function move(e) {
+function move(e: MouseEvent | TouchEvent): void {
   if (dragging) setFrom(e)
 }
-function up() {
+function up(): void {
   dragging = false
 }
 </script>

@@ -1,4 +1,4 @@
-<script setup>
+<script setup lang="ts">
 import { ref, onBeforeUnmount } from 'vue'
 import DropZone from './DropZone.vue'
 import ProgressBar from './ProgressBar.vue'
@@ -7,16 +7,46 @@ import { logJob, uid } from '../lib/db'
 import { extractPageLayout } from '../lib/pdfLayout'
 import { useProgress } from '../lib/useProgress'
 import { useUi } from '../stores/app'
-import { baseName, canvasToBlob, download, fmtBytes, isDocx, isPdf, parseRanges } from '../lib/files'
+import { baseName, canvasToBlob, download, errorMessage, fmtBytes, isDocx, isPdf, parseRanges } from '../lib/files'
 import { useI18n } from '../i18n'
+import type {
+  DocxImageBlock,
+  DocxPageBlock,
+  DocxPagePayload,
+  DocxParagraphBlock,
+  DocxPdfPageSize,
+  DocxTextRun,
+  ImageFormat,
+  LoadedDocxFile,
+  LoadedPdfDoc,
+  RenderedPdfImage,
+} from '../types/localdoc'
+
+interface PreviewPage {
+  blocks: DocxPageBlock[]
+  isScan?: boolean
+}
+
+interface WordConversionResult {
+  pages: number
+  textPages: number
+  scanPages: number
+  tableCount: number
+  figureCount: number
+  size: number
+  ms: number
+  blob: Blob
+  outName: string
+  previewPages: PreviewPage[]
+}
 
 const { t } = useI18n()
 const ui = useUi()
-const mode = ref('pdf2word') // pdf2word | word2pdf | pdf2img
-const busy = ref(false)
+const mode = ref<'pdf2word' | 'word2pdf' | 'pdf2img'>('pdf2word')
+const busy = ref<boolean>(false)
 const prog = useProgress()
 
-async function openPdfJs(buffer) {
+async function openPdfJs(buffer: ArrayBuffer) {
   const pdfjs = await import('pdfjs-dist')
   const workerUrl = (await import('pdfjs-dist/build/pdf.worker.min.mjs?url')).default
   pdfjs.GlobalWorkerOptions.workerSrc = workerUrl
@@ -25,39 +55,48 @@ async function openPdfJs(buffer) {
 }
 
 // ======================= 1. PDF -> IMAGES =======================
-const imgPdf = ref(null)
-const imgFormat = ref('jpeg')
-const imgQuality = ref(88)
-const imgDpi = ref(150)
-const imgRange = ref('')
-const rendered = ref([])
-const zoomImg = ref(null)
+const imgPdf = ref<LoadedPdfDoc | null>(null)
+const imgFormat = ref<ImageFormat>('jpeg')
+const imgQuality = ref<number>(88)
+const imgDpi = ref<number>(150)
+const imgRange = ref<string>('')
+const rendered = ref<RenderedPdfImage[]>([])
+const zoomImg = ref<RenderedPdfImage | null>(null)
 
-function clearRendered() {
+function clearRendered(): void {
   rendered.value.forEach((r) => URL.revokeObjectURL(r.url))
   rendered.value = []
 }
 
-async function onImgPdf(list) {
+async function onImgPdf(list: File[]): Promise<void> {
   const f = list.find(isPdf)
-  if (!f) return ui.toast(t('common.selectPdfOnly'), 'error')
+  if (!f) {
+    ui.toast(t('common.selectPdfOnly'), 'error')
+    return
+  }
   const buffer = await f.arrayBuffer()
   try {
     const meta = (await wasm.inspectPdf(buffer)).meta
-    if (meta.is_encrypted) return ui.toast(t('common.pdfEncrypted'), 'error')
+    if (meta.is_encrypted) {
+      ui.toast(t('common.pdfEncrypted'), 'error')
+      return
+    }
     clearRendered()
     imgPdf.value = { name: f.name, size: f.size, buffer, count: meta.page_count }
   } catch (e) {
-    ui.toast(e.message, 'error')
+    ui.toast(errorMessage(e), 'error')
   }
 }
 
-async function convertPdfToImages() {
+async function convertPdfToImages(): Promise<void> {
   if (!imgPdf.value) return
   let pages = Array.from({ length: imgPdf.value.count }, (_, i) => i + 1)
   if (imgRange.value.trim()) {
     const parsed = parseRanges(imgRange.value, imgPdf.value.count)
-    if (!parsed || !parsed.length) return ui.toast(t('common.invalidRange'), 'error')
+    if (!parsed || !parsed.length) {
+      ui.toast(t('common.invalidRange'), 'error')
+      return
+    }
     pages = parsed
   }
 
@@ -70,7 +109,7 @@ async function convertPdfToImages() {
     const { doc } = await openPdfJs(imgPdf.value.buffer)
     const scale = imgDpi.value / 72
     const mime = imgFormat.value === 'png' ? 'image/png' : 'image/jpeg'
-    const ext = imgFormat.value === 'png' ? 'png' : 'jpg'
+    const ext: 'jpg' | 'png' = imgFormat.value === 'png' ? 'png' : 'jpg'
     let totalOut = 0
 
     for (let idx = 0; idx < pages.length; idx++) {
@@ -82,6 +121,7 @@ async function convertPdfToImages() {
       c.width = Math.ceil(vp.width)
       c.height = Math.ceil(vp.height)
       const ctx = c.getContext('2d')
+      if (!ctx) throw new Error(t('common.canvasError'))
       if (mime === 'image/jpeg') {
         ctx.fillStyle = '#ffffff'
         ctx.fillRect(0, 0, c.width, c.height)
@@ -102,58 +142,63 @@ async function convertPdfToImages() {
       page.cleanup()
       prog.set(5 + ((idx + 1) / pages.length) * 90, t('convert.imgProgPageDone', { page: pn, cur: idx + 1, total: pages.length }))
     }
-    doc.destroy()
+    await doc.destroy()
 
     const total = Math.round(performance.now() - t0)
     prog.finish(t('convert.imgProgDone', { count: rendered.value.length }))
     ui.toast(t('convert.imgToastDone', { count: rendered.value.length, ext: ext.toUpperCase(), ms: total }), 'success')
-    logJob(
+    void logJob(
       { module_type: 'pdf_to_img', file_count: rendered.value.length, total_input_bytes: imgPdf.value.size, total_output_bytes: totalOut, saved_percent: 0, duration_ms: total },
       [{ file_extension: ext, input_bytes: imgPdf.value.size, output_bytes: totalOut, page_count: rendered.value.length, exif_stripped: true, duration_ms: total }],
     )
   } catch (e) {
     prog.reset()
-    ui.toast(t('convert.imgFailed', { msg: e.message }), 'error')
+    ui.toast(t('convert.imgFailed', { msg: errorMessage(e) }), 'error')
   } finally {
     busy.value = false
   }
 }
 
-function downloadOneImg(it) {
+function downloadOneImg(it: RenderedPdfImage): void {
+  if (!imgPdf.value) return
   download(it.blob, `${baseName(imgPdf.value.name)}-page-${String(it.page).padStart(2, '0')}.${it.ext}`)
 }
 
-async function downloadAllImgsZip() {
-  if (!rendered.value.length) return
+async function downloadAllImgsZip(): Promise<void> {
+  if (!rendered.value.length || !imgPdf.value) return
   busy.value = true
   prog.start(t('common.zipPreparing'), 88)
   try {
-    const names = rendered.value.map((r) => `${baseName(imgPdf.value.name)}-page-${String(r.page).padStart(2, '0')}.${r.ext}`)
+    const pdfName = imgPdf.value.name
+    const names = rendered.value.map((r) => `${baseName(pdfName)}-page-${String(r.page).padStart(2, '0')}.${r.ext}`)
     const buffers = await Promise.all(rendered.value.map((r) => r.blob.arrayBuffer()))
     const z = await wasm.zip(names, buffers)
-    download(z.bytes, `${baseName(imgPdf.value.name)}-${t('convert.imgZipSuffix')}.zip`, 'application/zip')
+    download(z.bytes, `${baseName(pdfName)}-${t('convert.imgZipSuffix')}.zip`, 'application/zip')
     prog.finish(t('common.zipReady'))
   } catch (e) {
     prog.reset()
-    ui.toast(t('common.zipFailed', { msg: e.message }), 'error')
+    ui.toast(t('common.zipFailed', { msg: errorMessage(e) }), 'error')
   } finally {
     busy.value = false
   }
 }
 
 // ======================= 2. PDF -> WORD (.DOCX) LAYOUT PRECISION =======================
-const wordPdf = ref(null)
-const includeScanImages = ref(true)
-const includeFigures = ref(true)
-const wordResult = ref(null)
-const figurePreviewUrls = []
+const wordPdf = ref<LoadedPdfDoc | null>(null)
+const includeScanImages = ref<boolean>(true)
+const includeFigures = ref<boolean>(true)
+const wordResult = ref<WordConversionResult | null>(null)
+const figurePreviewUrls: string[] = []
 
-function clearFigureUrls() {
-  while (figurePreviewUrls.length) URL.revokeObjectURL(figurePreviewUrls.pop())
+function clearFigureUrls(): void {
+  while (figurePreviewUrls.length) {
+    const u = figurePreviewUrls.pop()
+    if (u) URL.revokeObjectURL(u)
+  }
 }
 
 /** Check if a cropped canvas region actually has non-white visual content (avoids empty whitespace boxes). */
-function hasVisualContent(ctx, w, h) {
+function hasVisualContent(ctx: CanvasRenderingContext2D, w: number, h: number): boolean {
   const data = ctx.getImageData(0, 0, w, h).data
   let nonWhite = 0
   const step = Math.max(4, Math.floor((w * h) / 4000) * 4)
@@ -165,22 +210,28 @@ function hasVisualContent(ctx, w, h) {
   return sampled > 0 && nonWhite / sampled >= 0.008
 }
 
-async function onWordPdf(list) {
+async function onWordPdf(list: File[]): Promise<void> {
   const f = list.find(isPdf)
-  if (!f) return ui.toast(t('common.selectPdfOnly'), 'error')
+  if (!f) {
+    ui.toast(t('common.selectPdfOnly'), 'error')
+    return
+  }
   const buffer = await f.arrayBuffer()
   try {
     const meta = (await wasm.inspectPdf(buffer)).meta
-    if (meta.is_encrypted) return ui.toast(t('common.pdfEncrypted'), 'error')
+    if (meta.is_encrypted) {
+      ui.toast(t('common.pdfEncrypted'), 'error')
+      return
+    }
     clearFigureUrls()
     wordPdf.value = { name: f.name, size: f.size, buffer, count: meta.page_count }
     wordResult.value = null
   } catch (e) {
-    ui.toast(e.message, 'error')
+    ui.toast(errorMessage(e), 'error')
   }
 }
 
-async function convertPdfToWord() {
+async function convertPdfToWord(): Promise<void> {
   if (!wordPdf.value) return
   clearFigureUrls()
   busy.value = true
@@ -191,9 +242,9 @@ async function convertPdfToWord() {
   try {
     const { doc, OPS } = await openPdfJs(wordPdf.value.buffer)
     const count = doc.numPages
-    const pagesForWasm = []
-    const previewPages = []
-    const imageBuffers = []
+    const pagesForWasm: DocxPagePayload[] = []
+    const previewPages: PreviewPage[] = []
+    const imageBuffers: ArrayBuffer[] = []
     let textPages = 0
     let scanPages = 0
     let tableCount = 0
@@ -206,7 +257,7 @@ async function convertPdfToWord() {
 
       if (layout.charCount >= 12) {
         textPages++
-        let blocks = [...layout.blocks]
+        let blocks: DocxPageBlock[] = [...layout.blocks]
         tableCount += blocks.filter((b) => b.kind === 'table').length
 
         // Crop embedded figures / vector charts (e.g. above "Gambar X.") at exact vertical positions
@@ -217,11 +268,12 @@ async function convertPdfToWord() {
           fullCanvas.width = Math.ceil(vp.width)
           fullCanvas.height = Math.ceil(vp.height)
           const fctx = fullCanvas.getContext('2d')
+          if (!fctx) throw new Error(t('common.canvasError'))
           fctx.fillStyle = '#ffffff'
           fctx.fillRect(0, 0, fullCanvas.width, fullCanvas.height)
           await page.render({ canvasContext: fctx, viewport: vp }).promise
 
-          const figBlocks = []
+          const figBlocks: DocxImageBlock[] = []
           for (const box of layout.figureBoxes) {
             const sx = Math.max(0, Math.floor(box.x1 * scale))
             const sy = Math.max(0, Math.floor((layout.height_pt - box.y2) * scale))
@@ -232,6 +284,7 @@ async function convertPdfToWord() {
             crop.width = sw
             crop.height = sh
             const cctx = crop.getContext('2d')
+            if (!cctx) continue
             cctx.drawImage(fullCanvas, sx, sy, sw, sh, 0, 0, sw, sh)
             if (!hasVisualContent(cctx, sw, sh)) continue
 
@@ -258,7 +311,19 @@ async function convertPdfToWord() {
           }
         }
 
-        const wasmBlocks = blocks.map(({ _yTop, _yBot, _previewUrl, ...clean }) => clean)
+        const wasmBlocks: DocxPagePayload['blocks'] = blocks.map((blk) => {
+          if (blk.kind === 'image') {
+            const { _yTop, _yBot, _previewUrl, ...clean } = blk
+            void _yTop
+            void _yBot
+            void _previewUrl
+            return clean
+          }
+          const { _yTop, _yBot, ...clean } = blk
+          void _yTop
+          void _yBot
+          return clean
+        })
         pagesForWasm.push({
           width_pt: layout.width_pt,
           height_pt: layout.height_pt,
@@ -271,7 +336,7 @@ async function convertPdfToWord() {
         previewPages.push({ blocks })
       } else {
         scanPages++
-        const base = {
+        const base: DocxPagePayload = {
           width_pt: layout.width_pt,
           height_pt: layout.height_pt,
           margin_left_pt: layout.margin_left_pt,
@@ -286,6 +351,7 @@ async function convertPdfToWord() {
           c.width = Math.ceil(vp.width)
           c.height = Math.ceil(vp.height)
           const ctx = c.getContext('2d')
+          if (!ctx) throw new Error(t('common.canvasError'))
           ctx.fillStyle = '#ffffff'
           ctx.fillRect(0, 0, c.width, c.height)
           await page.render({ canvasContext: ctx, viewport: vp }).promise
@@ -302,11 +368,11 @@ async function convertPdfToWord() {
       page.cleanup()
       prog.set(5 + (n / count) * 75, t('convert.wordProgAnalyzed', { cur: n, total: count }))
     }
-    doc.destroy()
+    await doc.destroy()
 
     prog.phase(82, 96, t('convert.wordProgBuild'))
     const r = await wasm.buildDocx({ pages: pagesForWasm }, imageBuffers)
-    const blob = new Blob([r.bytes], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' })
+    const blob = new Blob([r.bytes.slice()], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' })
     const outName = `${baseName(wordPdf.value.name)}.docx`
     download(blob, outName)
 
@@ -314,37 +380,42 @@ async function convertPdfToWord() {
     wordResult.value = { pages: count, textPages, scanPages, tableCount, figureCount, size: blob.size, ms: total, blob, outName, previewPages }
     prog.finish(t('convert.wordProgDone'))
     ui.toast(t('convert.wordToastDone', { pages: count, tables: tableCount, size: fmtBytes(blob.size), ms: total }), 'success')
-    logJob(
+    void logJob(
       { module_type: 'pdf_to_word', file_count: 1, total_input_bytes: wordPdf.value.size, total_output_bytes: blob.size, saved_percent: 0, duration_ms: total },
       [{ file_extension: 'docx', input_bytes: wordPdf.value.size, output_bytes: blob.size, page_count: count, exif_stripped: true, duration_ms: total }],
     )
   } catch (e) {
     prog.reset()
-    ui.toast(t('convert.wordFailed', { msg: e.message }), 'error')
+    ui.toast(t('convert.wordFailed', { msg: errorMessage(e) }), 'error')
   } finally {
     busy.value = false
   }
 }
 
-function splitPreviewRuns(p) {
+function splitPreviewRuns(
+  p: DocxParagraphBlock,
+): { split: true; left: DocxTextRun[]; right: DocxTextRun[]; runs?: never } | { split: false; runs: DocxTextRun[]; left?: never; right?: never } {
   const tabIdx = p.runs?.findIndex((r) => r.tab_before) ?? -1
-  if (tabIdx > 0 && p.tabs?.some((t) => t.align === 'right')) {
+  if (tabIdx > 0 && p.tabs?.some((tab) => tab.align === 'right')) {
     return { split: true, left: p.runs.slice(0, tabIdx), right: p.runs.slice(tabIdx) }
   }
   return { split: false, runs: p.runs || [] }
 }
 
 // ======================= 3. WORD (.DOCX) -> PDF =======================
-const docxFile = ref(null)
-const docxHtml = ref('')
-const docxWarnings = ref(0)
-const docxPageSize = ref('a4_portrait')
-const docxMargin = ref(18)
-const docxResult = ref(null)
+const docxFile = ref<LoadedDocxFile | null>(null)
+const docxHtml = ref<string>('')
+const docxWarnings = ref<number>(0)
+const docxPageSize = ref<DocxPdfPageSize>('a4_portrait')
+const docxMargin = ref<number>(18)
+const docxResult = ref<{ pages: number; size: number; ms: number } | null>(null)
 
-async function onDocxFile(list) {
+async function onDocxFile(list: File[]): Promise<void> {
   const f = list.find(isDocx)
-  if (!f) return ui.toast(t('convert.w2pSelectDocx'), 'error')
+  if (!f) {
+    ui.toast(t('convert.w2pSelectDocx'), 'error')
+    return
+  }
   busy.value = true
   docxHtml.value = ''
   docxResult.value = null
@@ -359,40 +430,41 @@ async function onDocxFile(list) {
     prog.finish(t('convert.w2pProgReadDone'))
   } catch (e) {
     prog.reset()
-    ui.toast(t('convert.w2pReadFailed', { msg: e.message }), 'error')
+    ui.toast(t('convert.w2pReadFailed', { msg: errorMessage(e) }), 'error')
   } finally {
     busy.value = false
   }
 }
 
-async function convertWordToPdfWasm() {
+async function convertWordToPdfWasm(): Promise<void> {
   if (!docxFile.value) return
   busy.value = true
   const t0 = performance.now()
   prog.start(t('convert.w2pProgConvert'), 90)
   try {
     const r = await wasm.docxToPdf(docxFile.value.buffer, { page_size: docxPageSize.value, margin_mm: docxMargin.value })
-    const blob = new Blob([r.bytes], { type: 'application/pdf' })
-    const info = (await wasm.inspectPdf(r.bytes.buffer)).meta
+    const pdfBytes = r.bytes.slice()
+    const blob = new Blob([pdfBytes], { type: 'application/pdf' })
+    const info = (await wasm.inspectPdf(pdfBytes.buffer)).meta
     download(blob, `${baseName(docxFile.value.name)}.pdf`)
     const total = Math.round(performance.now() - t0)
     docxResult.value = { pages: info.page_count, size: blob.size, ms: total }
     prog.finish(t('convert.w2pProgDone'))
     ui.toast(t('convert.w2pToastDone', { pages: info.page_count, size: fmtBytes(blob.size), ms: total }), 'success')
-    logJob(
+    void logJob(
       { module_type: 'word_to_pdf', file_count: 1, total_input_bytes: docxFile.value.size, total_output_bytes: blob.size, saved_percent: 0, duration_ms: total },
       [{ file_extension: 'pdf', input_bytes: docxFile.value.size, output_bytes: blob.size, page_count: info.page_count, exif_stripped: true, duration_ms: total }],
     )
   } catch (e) {
     prog.reset()
-    ui.toast(t('convert.w2pFailed', { msg: e.message }), 'error')
+    ui.toast(t('convert.w2pFailed', { msg: errorMessage(e) }), 'error')
   } finally {
     busy.value = false
   }
 }
 
-function printWordLayoutPdf() {
-  if (!docxHtml.value) return
+function printWordLayoutPdf(): void {
+  if (!docxHtml.value || !docxFile.value) return
   const frame = document.createElement('iframe')
   frame.style.position = 'fixed'
   frame.style.right = '0'
@@ -401,7 +473,11 @@ function printWordLayoutPdf() {
   frame.style.height = '0'
   frame.style.border = '0'
   document.body.appendChild(frame)
-  const doc = frame.contentDocument || frame.contentWindow.document
+  const doc = frame.contentDocument || frame.contentWindow?.document
+  if (!doc || !frame.contentWindow) {
+    frame.remove()
+    return
+  }
   const sizeCss = docxPageSize.value === 'a4_landscape' ? 'A4 landscape' : docxPageSize.value === 'f4' ? '210mm 330mm' : 'A4 portrait'
   doc.open()
   doc.write(`<!doctype html><html><head><title>${baseName(docxFile.value.name)}</title><style>
@@ -415,7 +491,7 @@ function printWordLayoutPdf() {
   doc.close()
   frame.contentWindow.focus()
   setTimeout(() => {
-    frame.contentWindow.print()
+    frame.contentWindow?.print()
     setTimeout(() => frame.remove(), 2000)
   }, 150)
 }

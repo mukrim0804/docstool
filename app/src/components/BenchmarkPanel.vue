@@ -1,16 +1,18 @@
-<script setup>
+<script setup lang="ts">
 import { ref, onMounted } from 'vue'
 import { wasm } from '../lib/wasmClient'
 import { db, uid } from '../lib/db'
+import { errorMessage } from '../lib/files'
 import { useUi } from '../stores/app'
 import { useI18n } from '../i18n'
+import type { BenchmarkEntry } from '../types/localdoc'
 
 const { locale, t } = useI18n()
 const ui = useUi()
-const running = ref(false)
-const iterations = ref(5)
-const last = ref(null)
-const history = ref([])
+const running = ref<boolean>(false)
+const iterations = ref<number>(5)
+const last = ref<BenchmarkEntry | null>(null)
+const history = ref<BenchmarkEntry[]>([])
 
 const SRC_W = 1600
 const SRC_H = 1200
@@ -21,7 +23,7 @@ onMounted(async () => {
   history.value = (await db.all('benchmark_runs')).sort((a, b) => b.created_at - a.created_at).slice(0, 5)
 })
 
-function makeSampleRgba(w, h) {
+function makeSampleRgba(w: number, h: number): Uint8Array {
   const buf = new Uint8Array(w * h * 4)
   let seed = 1337
   for (let y = 0; y < h; y++) {
@@ -39,7 +41,7 @@ function makeSampleRgba(w, h) {
 }
 
 /** 100% identical algorithm to Rust `benchmark_pixel_pipeline` (pure JavaScript). */
-function jsPixelPipeline(rgba, sw, sh, dw, dh) {
+function jsPixelPipeline(rgba: Uint8Array, sw: number, sh: number, dw: number, dh: number): Uint8Array {
   const bufA = new Uint8Array(dw * dh * 4)
   bufA.fill(255)
   const xStep = Math.floor(((sw - 1) * 65536) / (dw - 1))
@@ -179,26 +181,31 @@ async function run() {
       js += performance.now() - t
     }
 
-    const res = {
+    const rustMs = +(rust / n).toFixed(1)
+    const pureJsMs = +(js / n).toFixed(1)
+    const res: BenchmarkEntry = {
       id: uid(),
       operation: 'pixel_pipeline_5pass',
       image_pixels: SRC_W * SRC_H,
       iterations: n,
-      rust_wasm_ms: +(rust / n).toFixed(1),
-      pure_js_ms: +(js / n).toFixed(1),
+      rust_wasm_ms: rustMs,
+      pure_js_ms: pureJsMs,
+      speedup_ratio: +(pureJsMs / Math.max(0.1, rustMs)).toFixed(2),
       created_at: Date.now(),
     }
-    res.speedup_ratio = +(res.pure_js_ms / Math.max(0.1, res.rust_wasm_ms)).toFixed(2)
     last.value = res
     await db.put('benchmark_runs', res)
     history.value = [res, ...history.value].slice(0, 5)
   } catch (e) {
-    ui.toast(t('benchmark.failed', { msg: e.message }), 'error')
+    ui.toast(t('benchmark.failed', { msg: errorMessage(e) }), 'error')
   } finally {
     running.value = false
   }
 }
-const bar = (v) => Math.min(100, (v / Math.max(last.value.rust_wasm_ms, last.value.pure_js_ms, 0.1)) * 100) + '%'
+const bar = (v: number): string => {
+  if (!last.value) return '0%'
+  return Math.min(100, (v / Math.max(last.value.rust_wasm_ms, last.value.pure_js_ms, 0.1)) * 100) + '%'
+}
 </script>
 
 <template>

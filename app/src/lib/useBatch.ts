@@ -1,13 +1,15 @@
-import { ref, onBeforeUnmount } from 'vue'
+import { ref, onBeforeUnmount, type Ref } from 'vue'
 import { uid } from './db'
+import { errorMessage } from './files'
+import type { BatchItem, BatchProgress, ProcessResult } from '../types/localdoc'
 
 /** Shared batch state for image tabs: list of items + concurrent processing + URL cleanup. */
-export function useBatch() {
-  const items = ref([])
-  const running = ref(false)
-  const progress = ref({ done: 0, total: 0 })
+export function useBatch<TResult extends { url?: string } = ProcessResult>() {
+  const items = ref([]) as Ref<BatchItem<TResult>[]>
+  const running = ref<boolean>(false)
+  const progress = ref<BatchProgress>({ done: 0, total: 0 })
 
-  function add(files) {
+  function add(files: File[]): void {
     for (const file of files) {
       items.value.push({
         id: uid(),
@@ -22,12 +24,12 @@ export function useBatch() {
     }
   }
 
-  function revokeResult(it) {
+  function revokeResult(it: BatchItem<TResult>): void {
     if (it.result?.url) URL.revokeObjectURL(it.result.url)
     it.result = null
   }
 
-  function remove(id) {
+  function remove(id: string): void {
     const it = items.value.find((i) => i.id === id)
     if (!it) return
     URL.revokeObjectURL(it.origUrl)
@@ -35,7 +37,7 @@ export function useBatch() {
     items.value = items.value.filter((i) => i.id !== id)
   }
 
-  function clear() {
+  function clear(): void {
     for (const it of items.value) {
       URL.revokeObjectURL(it.origUrl)
       revokeResult(it)
@@ -45,7 +47,11 @@ export function useBatch() {
   }
 
   /** run(item) must resolve to a result object (with .url) or throw. Concurrency 2. */
-  async function runAll(run, concurrency = 2, onProgress) {
+  async function runAll(
+    run: (item: BatchItem<TResult>) => Promise<TResult>,
+    concurrency = 2,
+    onProgress?: (done: number, total: number) => void,
+  ): Promise<void> {
     const todo = items.value.filter((i) => i.status !== 'working')
     running.value = true
     progress.value = { done: 0, total: todo.length }
@@ -61,7 +67,7 @@ export function useBatch() {
           it.status = 'done'
         } catch (e) {
           it.status = 'error'
-          it.error = e.message || String(e)
+          it.error = errorMessage(e)
         }
         progress.value.done++
         if (onProgress) onProgress(progress.value.done, progress.value.total)
