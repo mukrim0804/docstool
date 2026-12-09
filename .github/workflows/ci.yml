@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - 'feat/**'
+      - 'docs/**'
   pull_request:
     branches:
       - main
