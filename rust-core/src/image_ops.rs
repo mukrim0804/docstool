@@ -320,7 +320,7 @@ pub fn benchmark_pixel_pipeline(rgba: &[u8], src_w: u32, src_h: u32, dst_w: u32,
         let r1 = &rgba[y1 * sw * 4..(y1 + 1) * sw * 4];
         let max_o = (sw - 1) * 4;
 
-        for (x, px) in dst_row.chunks_exact_mut(4).enumerate() {
+        for (x, px) in dst_row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let o0 = x_idx[x];
             let o1 = (o0 + 4).min(max_o);
             let wx = x_frac[x];
@@ -381,7 +381,13 @@ pub fn benchmark_pixel_pipeline(rgba: &[u8], src_w: u32, src_h: u32, dst_w: u32,
     let mut hue_hist = [0u32; 36];
     let tint = [15i32, 118, 110];
     for (y, (orig_row, blur_row)) in buf_a.chunks_exact_mut(dw * 4).zip(blur.chunks_exact(dw * 4)).enumerate() {
-        for (x, (op, bp)) in orig_row.chunks_exact_mut(4).zip(blur_row.chunks_exact(4)).enumerate() {
+        for (x, (op, bp)) in orig_row
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(blur_row.as_chunks::<4>().0.iter())
+            .enumerate()
+        {
             let on_band = ((x + y) % 48) < 8;
             let mut rgb = [0i32; 3];
             for c in 0..3 {
